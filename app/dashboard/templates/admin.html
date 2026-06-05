@@ -1,0 +1,660 @@
+{# templates/admin.html v2 — Painel Administrativo Completo #}
+<!DOCTYPE html>
+<html lang="pt-BR" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin — AMTECHBOT</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --green:#00ff88; --green-dim:#00c96a; --green-dark:#00391d;
+      --red:#ff3b5c;   --yellow:#ffd166;    --blue:#4cc9f0;
+      --bg:#090e0b;    --bg-card:#0d1410;   --bg-hover:#111a14;
+      --border:#1a2e20;--border-glow:#00ff8833;
+      --text:#c8f0d8;  --text-dim:#5a7a64;
+      --font-mono:'JetBrains Mono',monospace;
+      --font-disp:'Syne',sans-serif;
+    }
+    *,*::before,*::after{box-sizing:border-box}
+    body{background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:13px;min-height:100vh;
+      background-image:linear-gradient(rgba(0,255,136,.025) 1px,transparent 1px),
+                       linear-gradient(90deg,rgba(0,255,136,.025) 1px,transparent 1px);
+      background-size:40px 40px;}
+
+    /* ── TOPBAR ── */
+    .topbar{border-bottom:1px solid var(--border);background:rgba(9,14,11,.97);
+      backdrop-filter:blur(10px);position:sticky;top:0;z-index:200;padding:11px 22px;}
+    .brand{font-family:var(--font-disp);font-size:17px;color:var(--green);letter-spacing:.04em;}
+    .brand span{color:var(--text-dim);font-size:11px;font-family:var(--font-mono);}
+    .topbar-user{color:var(--text-dim);font-size:11px;display:flex;align-items:center;gap:8px;}
+    .badge-admin-top{background:var(--green-dark);color:var(--green);border:1px solid var(--green-dim);
+      border-radius:3px;padding:2px 7px;font-size:9px;letter-spacing:.1em;text-transform:uppercase;}
+    .btn-logout{background:transparent;border:1px solid var(--border);color:var(--text-dim);
+      font-family:var(--font-mono);font-size:11px;padding:4px 12px;border-radius:4px;
+      text-decoration:none;transition:all .2s;}
+    .btn-logout:hover{border-color:var(--red);color:var(--red);}
+
+    /* ── TABS ── */
+    .admin-tabs{display:flex;gap:2px;padding:16px 22px 0;border-bottom:1px solid var(--border);}
+    .tab-btn{background:transparent;border:none;color:var(--text-dim);font-family:var(--font-mono);
+      font-size:12px;padding:9px 18px;cursor:pointer;border-bottom:2px solid transparent;
+      transition:all .2s;display:flex;align-items:center;gap:7px;}
+    .tab-btn:hover{color:var(--text);}
+    .tab-btn.active{color:var(--green);border-bottom-color:var(--green);}
+    .tab-content{display:none;padding:22px;}
+    .tab-content.active{display:block;}
+
+    /* ── CARDS ── */
+    .card-panel{background:var(--bg-card);border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:18px;}
+    .card-head{padding:13px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;}
+    .card-head .ico{width:28px;height:28px;background:var(--green-dark);border-radius:6px;
+      display:flex;align-items:center;justify-content:center;color:var(--green);font-size:13px;}
+    .card-head h2{font-family:var(--font-disp);font-size:14px;color:var(--green);margin:0;letter-spacing:.05em;}
+    .card-body{padding:18px;}
+
+    /* ── BOT CONTROL ── */
+    .bot-status-bar{display:flex;align-items:center;gap:14px;padding:16px 20px;
+      border-bottom:1px solid var(--border);}
+    .status-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0;}
+    .status-dot.on{background:var(--green);box-shadow:0 0 8px var(--green);}
+    .status-dot.off{background:var(--text-dim);}
+    .status-dot.on{animation:pulse 2s infinite;}
+    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+    .status-label{font-weight:700;font-size:14px;}
+    .status-label.on{color:var(--green);}
+    .status-label.off{color:var(--text-dim);}
+    .pid-badge{color:var(--text-dim);font-size:11px;margin-left:auto;}
+
+    .btn-bot{display:inline-flex;align-items:center;gap:8px;padding:10px 22px;
+      border-radius:6px;border:none;font-family:var(--font-mono);font-weight:700;
+      font-size:12px;cursor:pointer;transition:all .2s;letter-spacing:.05em;}
+    .btn-bot-start{background:var(--green);color:#000;}
+    .btn-bot-start:hover{opacity:.85;transform:translateY(-1px);}
+    .btn-bot-stop{background:transparent;border:2px solid var(--red);color:var(--red);}
+    .btn-bot-stop:hover{background:rgba(255,59,92,.1);}
+    .btn-bot:disabled{opacity:.35;cursor:not-allowed;transform:none !important;}
+
+    /* ── MÉTRICAS DO SISTEMA ── */
+    .metrics-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:14px;}
+    .metric-card{background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:14px 16px;}
+    .metric-label{color:var(--text-dim);font-size:9px;letter-spacing:.12em;text-transform:uppercase;margin-bottom:6px;}
+    .metric-value{font-family:var(--font-disp);font-size:26px;line-height:1;color:var(--green);}
+    .metric-value.warn{color:var(--yellow);}
+    .metric-value.danger{color:var(--red);}
+    .metric-sub{color:var(--text-dim);font-size:10px;margin-top:4px;}
+    .meter{height:3px;background:var(--border);border-radius:2px;margin-top:8px;overflow:hidden;}
+    .meter-fill{height:100%;border-radius:2px;transition:width .6s;}
+    .meter-fill.green{background:var(--green);}
+    .meter-fill.yellow{background:var(--yellow);}
+    .meter-fill.red{background:var(--red);}
+
+    /* ── LOG VIEWER ── */
+    .log-box{background:#020806;border:1px solid var(--border);border-radius:6px;
+      height:380px;overflow-y:auto;padding:14px 16px;font-size:11px;line-height:1.7;
+      font-family:var(--font-mono);}
+    .log-box::-webkit-scrollbar{width:5px;}
+    .log-box::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px;}
+    .log-line{white-space:pre-wrap;word-break:break-all;}
+    .log-line.info{color:#7ecba0;}
+    .log-line.warn{color:var(--yellow);}
+    .log-line.error{color:var(--red);}
+    .log-line.debug{color:var(--text-dim);}
+    .log-toolbar{display:flex;align-items:center;gap:10px;padding:10px 18px;
+      border-bottom:1px solid var(--border);}
+    .log-filter{background:var(--bg);border:1px solid var(--border);color:var(--text);
+      font-family:var(--font-mono);font-size:12px;padding:6px 12px;border-radius:4px;
+      flex:1;max-width:260px;}
+    .log-filter:focus{outline:none;border-color:var(--green-dim);}
+    .btn-log{background:transparent;border:1px solid var(--border);color:var(--text-dim);
+      font-family:var(--font-mono);font-size:11px;padding:5px 12px;border-radius:4px;
+      cursor:pointer;transition:all .2s;display:flex;align-items:center;gap:5px;}
+    .btn-log:hover{border-color:var(--green-dim);color:var(--green);}
+    .log-live-dot{width:7px;height:7px;border-radius:50%;background:var(--red);flex-shrink:0;}
+    .log-live-dot.live{background:var(--green);animation:pulse 1.5s infinite;}
+
+    /* ── TABELA USUÁRIOS ── */
+    .stats-bar{display:flex;gap:20px;padding:13px 18px;border-bottom:1px solid var(--border);}
+    .stat-item{display:flex;flex-direction:column;gap:2px;}
+    .stat-val{font-family:var(--font-disp);font-size:22px;color:var(--green);line-height:1;}
+    .stat-lbl{font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim);}
+    .stat-div{width:1px;background:var(--border);align-self:stretch;}
+    .utbl{width:100%;border-collapse:collapse;}
+    .utbl thead th{color:var(--text-dim);font-size:10px;letter-spacing:.12em;text-transform:uppercase;
+      padding:9px 15px;border-bottom:1px solid var(--border);}
+    .utbl tbody tr{border-bottom:1px solid var(--border);transition:background .15s;}
+    .utbl tbody tr:last-child{border-bottom:none;}
+    .utbl tbody tr:hover{background:var(--bg-hover);}
+    .utbl tbody td{padding:12px 15px;vertical-align:middle;}
+    .uid{color:var(--text-dim);font-size:11px;}
+    .uname{font-weight:600;}
+    .uname-self::after{content:" (você)";color:var(--green-dim);font-size:10px;font-weight:400;}
+    .has-keys{color:var(--green);font-size:11px;}
+    .no-keys{color:var(--text-dim);font-size:11px;}
+
+    .badge-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;
+      border-radius:20px;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;border:1px solid;}
+    .bp-admin{background:rgba(0,255,136,.08);color:var(--green);border-color:var(--green-dark);}
+    .bp-user{background:rgba(90,122,100,.1);color:var(--text-dim);border-color:var(--border);}
+
+    .btn-act{background:transparent;border:1px solid var(--border);color:var(--text-dim);
+      font-family:var(--font-mono);font-size:11px;padding:4px 10px;border-radius:4px;
+      cursor:pointer;transition:all .2s;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;}
+    .btn-act:hover:not(:disabled){border-color:var(--text-dim);color:var(--text);}
+    .btn-act.del:hover:not(:disabled){border-color:var(--red);color:var(--red);}
+    .btn-act.promo:hover:not(:disabled){border-color:var(--yellow);color:var(--yellow);}
+    .btn-act.clean:hover:not(:disabled){border-color:var(--blue);color:var(--blue);}
+    .btn-act:disabled{opacity:.3;cursor:not-allowed;}
+    .tbl-wrap{overflow-x:auto;}
+
+    /* ── FORMULÁRIO CRIAR USUÁRIO ── */
+    .form-lbl{color:var(--text-dim);font-size:10px;letter-spacing:.12em;text-transform:uppercase;margin-bottom:5px;}
+    .form-ctrl{background:var(--bg)!important;border:1px solid var(--border)!important;
+      color:var(--text)!important;font-family:var(--font-mono)!important;font-size:13px!important;
+      border-radius:5px;padding:9px 12px;transition:border-color .2s,box-shadow .2s;}
+    .form-ctrl:focus{border-color:var(--green-dim)!important;box-shadow:0 0 0 3px var(--border-glow)!important;outline:none;}
+    .form-ctrl::placeholder{color:var(--text-dim)!important;}
+    .form-check-input{background-color:var(--bg);border-color:var(--border);}
+    .form-check-input:checked{background-color:var(--green);border-color:var(--green);}
+    .btn-create{background:var(--green);color:#000;border:none;font-family:var(--font-mono);
+      font-weight:700;font-size:12px;letter-spacing:.08em;padding:10px 20px;border-radius:5px;
+      width:100%;transition:opacity .2s,transform .1s;cursor:pointer;}
+    .btn-create:hover{opacity:.88;transform:translateY(-1px);}
+
+    /* ── BACKUP ── */
+    .backup-output{background:#020806;border:1px solid var(--border);border-radius:6px;
+      padding:14px;font-size:11px;min-height:80px;white-space:pre-wrap;color:var(--text-dim);
+      display:none;margin-top:14px;}
+    .btn-backup{background:transparent;border:2px solid var(--yellow);color:var(--yellow);
+      font-family:var(--font-mono);font-weight:700;font-size:12px;padding:10px 24px;
+      border-radius:6px;cursor:pointer;transition:all .2s;display:inline-flex;align-items:center;gap:8px;}
+    .btn-backup:hover{background:rgba(255,209,102,.08);}
+    .btn-backup:disabled{opacity:.35;cursor:not-allowed;}
+
+    /* ── FLASH ── */
+    .flash-area{padding:0 22px;margin-top:14px;}
+    .flash-msg{display:flex;align-items:center;gap:10px;padding:10px 15px;border-radius:6px;
+      margin-bottom:7px;font-size:12px;animation:slideIn .25s ease;}
+    @keyframes slideIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
+    .f-success{background:rgba(0,255,136,.07);border:1px solid var(--green-dark);color:var(--green);}
+    .f-danger{background:rgba(255,59,92,.07);border:1px solid rgba(255,59,92,.3);color:var(--red);}
+    .f-warning{background:rgba(255,209,102,.07);border:1px solid rgba(255,209,102,.3);color:var(--yellow);}
+
+    /* ── MODAL ── */
+    .modal-content{background:var(--bg-card)!important;border:1px solid var(--border)!important;border-radius:8px!important;}
+    .modal-header{border-bottom:1px solid var(--border)!important;padding:15px 20px!important;}
+    .modal-title{font-family:var(--font-disp);font-size:15px;}
+    .modal-body{padding:20px!important;color:var(--text);font-size:13px;}
+    .modal-footer{border-top:1px solid var(--border)!important;padding:13px 20px!important;}
+    .btn-mc{background:transparent;border:1px solid var(--border);color:var(--text-dim);
+      font-family:var(--font-mono);font-size:12px;padding:8px 18px;border-radius:4px;transition:all .2s;}
+    .btn-mc:hover{border-color:var(--text-dim);color:var(--text);}
+    .btn-mconfirm-del{background:var(--red);border:none;color:#fff;font-family:var(--font-mono);
+      font-weight:700;font-size:12px;padding:8px 18px;border-radius:4px;transition:opacity .2s;}
+    .btn-mconfirm-del:hover{opacity:.85;}
+    .btn-mconfirm-clean{background:var(--blue);border:none;color:#000;font-family:var(--font-mono);
+      font-weight:700;font-size:12px;padding:8px 18px;border-radius:4px;}
+
+    /* ── TOAST ── */
+    #toast-area{position:fixed;bottom:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:8px;}
+    .toast-msg{background:var(--bg-card);border:1px solid var(--border);border-radius:6px;
+      padding:12px 16px;font-size:12px;display:flex;align-items:center;gap:10px;
+      animation:slideIn .25s ease;min-width:260px;max-width:360px;}
+    .toast-msg.ok{border-color:var(--green-dark);color:var(--green);}
+    .toast-msg.err{border-color:rgba(255,59,92,.4);color:var(--red);}
+    .toast-msg.info{border-color:rgba(76,201,240,.3);color:var(--blue);}
+
+    /* ── MISC ── */
+    .sec-info{color:var(--text-dim);font-size:11px;line-height:1.8;}
+    .sec-info-title{color:var(--green);font-size:10px;letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px;}
+    .empty-state{text-align:center;padding:36px 20px;color:var(--text-dim);}
+    .empty-state i{font-size:30px;margin-bottom:10px;display:block;}
+    .btn-back-dash{color:var(--text-dim);font-size:11px;text-decoration:none;
+      display:inline-flex;align-items:center;gap:5px;transition:color .2s;}
+    .btn-back-dash:hover{color:var(--green);}
+    .bp-2fa{background:rgba(76,201,240,.08);color:var(--blue);border-color:rgba(76,201,240,.3);}
+  </style>
+</head>
+
+<body>
+
+<!-- ── TOPBAR ──────────────────────────────────────────────── -->
+<div class="topbar d-flex align-items-center justify-content-between">
+  <div class="d-flex align-items-center gap-3">
+    <a href="/" class="btn-back-dash">
+      <i class="bi bi-arrow-left"></i> Dashboard
+    </a>
+    <div class="brand">ADMIN <span>/ painel de controle</span></div>
+  </div>
+  <div class="topbar-user">
+    <i class="bi bi-person-circle"></i>
+    {{ current_user.username }}
+    <span class="badge-admin-top">ADMIN</span>
+    <a href="/auth/logout" class="btn-logout"><i class="bi bi-box-arrow-right"></i> Sair</a>
+  </div>
+</div>
+
+<!-- ── FLASH ───────────────────────────────────────────────── -->
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+    <div class="flash-area">
+      {% for cat, msg in messages %}
+        <div class="flash-msg f-{{ cat }}">
+          <i class="bi bi-{% if cat=='success' %}check-circle{% elif cat=='danger' %}x-circle{% else %}exclamation-triangle{% endif %}"></i>
+          {{ msg }}
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+{% endwith %}
+
+<!-- ── TABS ────────────────────────────────────────────────── -->
+<div class="admin-tabs">
+  <button class="tab-btn active" data-tab="tab-bot">
+    <i class="bi bi-cpu"></i> Bot &amp; Sistema
+  </button>
+  <button class="tab-btn" data-tab="tab-users">
+    <i class="bi bi-people"></i> Usuários
+  </button>
+  <button class="tab-btn" data-tab="tab-logs">
+    <i class="bi bi-terminal"></i> Logs
+  </button>
+  <button class="tab-btn" data-tab="tab-backup">
+    <i class="bi bi-archive"></i> Backup
+  </button>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     TAB 1 — BOT & SISTEMA
+════════════════════════════════════════════════════════════ -->
+<div id="tab-bot" class="tab-content active">
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;">
+
+    <!-- Controle do Bot -->
+    <div class="card-panel">
+      <div class="card-head">
+        <div class="ico"><i class="bi bi-robot"></i></div>
+        <h2>Controle do Bot</h2>
+        <span id="bot-uptime" style="margin-left:auto;color:var(--text-dim);font-size:10px;"></span>
+      </div>
+      <div class="bot-status-bar">
+        <div class="status-dot {% if bot_running %}on{% else %}off{% endif %}" id="status-dot"></div>
+        <span class="status-label {% if bot_running %}on{% else %}off{% endif %}" id="status-label">
+          {% if bot_running %}RODANDO{% else %}PARADO{% endif %}
+        </span>
+        <span class="pid-badge" id="pid-badge">
+          {% if bot_pid %}PID {{ bot_pid }}{% endif %}
+        </span>
+      </div>
+      <div class="card-body d-flex gap-3 flex-wrap">
+        <!-- Formulário START -->
+        <form id="form-start">
+          {{ csrf_form.hidden_tag() }}
+          <button type="submit" class="btn-bot btn-bot-start" id="btn-start"
+                  {% if bot_running or not bot_file_ok %}disabled{% endif %}>
+            <i class="bi bi-play-fill"></i> Iniciar Bot
+          </button>
+        </form>
+        <!-- Formulário STOP -->
+        <form id="form-stop">
+          {{ csrf_form.hidden_tag() }}
+          <button type="submit" class="btn-bot btn-bot-stop" id="btn-stop"
+                  {% if not bot_running %}disabled{% endif %}>
+            <i class="bi bi-stop-fill"></i> Parar Bot
+          </button>
+        </form>
+        {% if not bot_file_ok %}
+        <div style="color:var(--red);font-size:11px;margin-top:8px;width:100%;">
+          <i class="bi bi-exclamation-triangle"></i> bot_v6.py não encontrado.
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Métricas do Sistema -->
+    <div class="card-panel">
+      <div class="card-head">
+        <div class="ico"><i class="bi bi-bar-chart-line"></i></div>
+        <h2>Sistema</h2>
+        <span style="margin-left:auto;color:var(--text-dim);font-size:10px;" id="sys-updated"></span>
+      </div>
+      <div class="card-body">
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <div class="metric-label">CPU</div>
+            <div class="metric-value {% if sys_stats.cpu_pct > 80 %}danger{% elif sys_stats.cpu_pct > 60 %}warn{% endif %}"
+                 id="m-cpu">{{ sys_stats.cpu_pct }}%</div>
+            <div class="meter"><div class="meter-fill {% if sys_stats.cpu_pct > 80 %}red{% elif sys_stats.cpu_pct > 60 %}yellow{% else %}green{% endif %}"
+                 id="bar-cpu" style="width:{{ sys_stats.cpu_pct }}%"></div></div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">RAM</div>
+            <div class="metric-value {% if sys_stats.ram_pct > 85 %}danger{% elif sys_stats.ram_pct > 70 %}warn{% endif %}"
+                 id="m-ram">{{ sys_stats.ram_pct }}%</div>
+            <div class="metric-sub" id="m-ram-sub">{{ sys_stats.ram_used_gb }} GB usados</div>
+            <div class="meter"><div class="meter-fill {% if sys_stats.ram_pct > 85 %}red{% elif sys_stats.ram_pct > 70 %}yellow{% else %}green{% endif %}"
+                 id="bar-ram" style="width:{{ sys_stats.ram_pct }}%"></div></div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Disco</div>
+            <div class="metric-value" id="m-disk">{{ sys_stats.disk_pct }}%</div>
+            <div class="metric-sub" id="m-disk-sub">{{ sys_stats.disk_free_gb }} GB livres</div>
+            <div class="meter"><div class="meter-fill green" id="bar-disk" style="width:{{ sys_stats.disk_pct|default(0) }}%"></div></div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Banco de Dados</div>
+            <div class="metric-value" style="font-size:20px;" id="m-db">{{ db_size_kb }} KB</div>
+            <div class="metric-sub">trading_bot.db</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     TAB 2 — USUÁRIOS
+════════════════════════════════════════════════════════════ -->
+<div id="tab-users" class="tab-content">
+  <div style="display:grid;grid-template-columns:320px 1fr;gap:18px;">
+
+    <!-- Formulário criar usuário -->
+    <div>
+      <div class="card-panel">
+        <div class="card-head">
+          <div class="ico"><i class="bi bi-person-plus-fill"></i></div>
+          <h2>Novo Usuário</h2>
+        </div>
+        <div class="card-body">
+          <form method="POST" action="{{ url_for('admin.create_user') }}" novalidate>
+            {{ create_form.hidden_tag() }}
+            <div class="mb-3">
+              <div class="form-lbl">Username</div>
+              {{ create_form.username(class="form-ctrl w-100") }}
+              {% for e in create_form.username.errors %}
+                <div style="color:var(--red);font-size:11px;margin-top:4px;"><i class="bi bi-exclamation-circle"></i> {{ e }}</div>
+              {% endfor %}
+            </div>
+            <div class="mb-3">
+              <div class="form-lbl">Senha</div>
+              <div class="position-relative">
+                {{ create_form.password(class="form-ctrl w-100", id="pwdInput") }}
+                <button type="button" id="btn-toggle-pwd"
+                  style="position:absolute;right:10px;top:50%;transform:translateY(-50%);
+                         background:none;border:none;color:var(--text-dim);cursor:pointer;">
+                  <i class="bi bi-eye" id="pwdIcon"></i>
+                </button>
+              </div>
+            </div>
+            <div class="mb-4">
+              <div class="form-check">
+                {{ create_form.is_admin(class="form-check-input") }}
+                <label class="form-check-label" style="color:var(--text);">Conceder acesso Admin</label>
+              </div>
+              <small style="color:var(--text-dim);font-size:10px;margin-top:4px;display:block;">
+                ⚠ Admins têm acesso total ao painel.
+              </small>
+            </div>
+            <button type="submit" class="btn-create">
+              <i class="bi bi-plus-lg"></i> Criar Usuário
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card-panel" style="border-color:var(--green-dark);">
+        <div class="card-body" style="padding:13px 16px;">
+          <div class="sec-info">
+            <div class="sec-info-title"><i class="bi bi-shield-lock-fill"></i> Políticas de Segurança</div>
+            <div>• Senhas armazenadas como hash bcrypt</div>
+            <div>• Todas as ações protegidas por CSRF</div>
+            <div>• Mínimo de 1 administrador garantido</div>
+            <div>• Auto-exclusão bloqueada pelo sistema</div>
+            <div>• Credenciais criptografadas com Fernet</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tabela usuários -->
+    <div class="card-panel">
+      {% set total=users|length %}
+      {% set admins=users|selectattr('is_admin')|list|length %}
+      <div class="stats-bar">
+        <div class="stat-item"><div class="stat-val">{{ total }}</div><div class="stat-lbl">Total</div></div>
+        <div class="stat-div"></div>
+        <div class="stat-item"><div class="stat-val" style="color:var(--green)">{{ admins }}</div><div class="stat-lbl">Admins</div></div>
+        <div class="stat-div"></div>
+        <div class="stat-item"><div class="stat-val" style="color:var(--text-dim)">{{ total-admins }}</div><div class="stat-lbl">Usuários</div></div>
+      </div>
+      <div class="card-head">
+        <div class="ico"><i class="bi bi-people-fill"></i></div>
+        <h2>Usuários do Sistema</h2>
+        <span style="margin-left:auto;color:var(--text-dim);font-size:10px;">{{ total }} registro{{ 's' if total!=1 else '' }}</span>
+      </div>
+      {% if users %}
+      <div class="tbl-wrap">
+        <table class="utbl">
+          <thead>
+            <tr>
+              <th>#</th><th>Username</th><th>Criado em</th>
+              <th>Chaves API</th><th>2FA</th><th>Nível</th><th>Ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for u in users %}
+            <tr>
+              <td class="uid">#{{ u.id }}</td>
+              <td><span class="uname{% if u.id==current_user.id %} uname-self{% endif %}">{{ u.username }}</span></td>
+              <td style="color:var(--text-dim);font-size:11px;">
+                {% if u.created_at %}
+                  {{ u.created_at.strftime('%d/%m/%Y %H:%M') if u.created_at is not string else u.created_at[:16].replace('T',' ') }}
+                {% else %}—{% endif %}
+              </td>
+              <td>
+                {% if u.api_key %}
+                  <span class="has-keys"><i class="bi bi-key-fill"></i> Configuradas</span>
+                {% else %}
+                  <span class="no-keys"><i class="bi bi-key"></i> Sem chaves</span>
+                {% endif %}
+              </td>
+              <td>
+                {% if u.totp_secret %}
+                  <span class="badge-pill bp-2fa"><i class="bi bi-shield-check"></i> Ativo</span>
+                {% else %}
+                  <span class="no-keys"><i class="bi bi-shield"></i> Inativo</span>
+                {% endif %}
+              </td>
+              <td>
+                <span class="badge-pill {% if u.is_admin %}bp-admin{% else %}bp-user{% endif %}">
+                  <i class="bi bi-{% if u.is_admin %}shield-fill{% else %}person{% endif %}"></i>
+                  {{ 'Admin' if u.is_admin else 'Usuário' }}
+                </span>
+              </td>
+              <td>
+                <div class="d-flex gap-2 flex-wrap">
+                  <!-- Promover/Rebaixar -->
+                  <form method="POST" action="{{ url_for('admin.toggle_admin',user_id=u.id) }}" style="display:inline">
+                    {{ csrf_form.hidden_tag() }}
+                    <button type="submit" class="btn-act promo"
+                            {% if u.id==current_user.id %}disabled title="Você não pode alterar seu próprio nível"{% endif %}>
+                      <i class="bi bi-arrow-{% if u.is_admin %}down{% else %}up{% endif %}"></i>
+                      {{ 'Rebaixar' if u.is_admin else 'Promover' }}
+                    </button>
+                  </form>
+                  <!-- Limpar credenciais -->
+                  {% if u.api_key %}
+                  <button type="button" class="btn-act clean"
+                          data-user-id="{{ u.id }}" data-username="{{ u.username }}"
+                          data-action="clean">
+                    <i class="bi bi-key"></i> Limpar chaves
+                  </button>
+                  {% endif %}
+                  <!-- Reset 2FA -->
+                  {% if u.totp_secret %}
+                  <form method="POST" action="{{ url_for('admin.reset_2fa', user_id=u.id) }}" style="display:inline">
+                    {{ csrf_form.hidden_tag() }}
+                    <button type="submit" class="btn-act" style="border-color:var(--blue);color:var(--blue);"
+                            title="Desativar 2FA deste usuário">
+                      <i class="bi bi-shield-x"></i> Reset 2FA
+                    </button>
+                  </form>
+                  {% endif %}
+                  <!-- Deletar -->
+                  <button type="button" class="btn-act del"
+                          {% if u.id==current_user.id %}disabled title="Não pode excluir sua própria conta"{% endif %}
+                          data-user-id="{{ u.id }}" data-username="{{ u.username }}"
+                          data-action="delete">
+                    <i class="bi bi-trash3"></i> Excluir
+                  </button>
+                </div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty-state"><i class="bi bi-people"></i>Nenhum usuário cadastrado.</div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     TAB 3 — LOGS
+════════════════════════════════════════════════════════════ -->
+<div id="tab-logs" class="tab-content">
+  <div class="card-panel">
+    <div class="log-toolbar">
+      <div class="log-live-dot" id="live-dot"></div>
+      <span style="color:var(--text-dim);font-size:11px;" id="live-label">Ao vivo: desativado</span>
+      <input type="text" class="log-filter" placeholder="Filtrar linhas..." id="log-filter"
+             id="log-filter-input">
+      <button class="btn-log" id="btn-live"><i class="bi bi-broadcast" id="live-icon"></i> Live</button>
+      <button class="btn-log" id="btn-scroll-bottom"><i class="bi bi-arrow-down-circle"></i> Fim</button>
+      <button class="btn-log" id="btn-copy-log"><i class="bi bi-clipboard"></i> Copiar</button>
+      <button class="btn-log" id="btn-clear-log"><i class="bi bi-x-circle"></i> Limpar</button>
+    </div>
+    <div class="log-box" id="log-box">
+      {% for line in log_lines %}
+        <div class="log-line {{ 'error' if 'ERROR' in line or '❌' in line
+                               else 'warn' if 'WARNING' in line or '⚠' in line
+                               else 'debug' if 'DEBUG' in line
+                               else 'info' }}">{{ line|e }}</div>
+      {% else %}
+        <span style="color:var(--text-dim)">(sem linhas de log)</span>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     TAB 4 — BACKUP
+════════════════════════════════════════════════════════════ -->
+<div id="tab-backup" class="tab-content">
+  <div style="max-width:640px;">
+    <div class="card-panel">
+      <div class="card-head">
+        <div class="ico"><i class="bi bi-archive-fill"></i></div>
+        <h2>Backup Manual</h2>
+      </div>
+      <div class="card-body">
+        <p style="color:var(--text-dim);margin-bottom:18px;line-height:1.7;">
+          Executa o <code style="color:var(--green)">backup_bot.bat</code> (Windows) ou
+          <code style="color:var(--green)">backup_bot.sh</code> (Linux/Mac) na raiz do projeto.
+          Se nenhum script for encontrado, o sistema realiza um backup Python puro das pastas
+          <code style="color:var(--green)">app/</code>, <code style="color:var(--green)">database/</code>
+          e <code style="color:var(--green)">static/</code>.
+        </p>
+
+        <form id="form-backup">
+          {{ csrf_form.hidden_tag() }}
+          <button type="submit" class="btn-backup" id="btn-backup">
+            <i class="bi bi-cloud-arrow-up"></i> Iniciar Backup Agora
+          </button>
+        </form>
+
+        <div class="backup-output" id="backup-output"></div>
+      </div>
+    </div>
+
+    <div class="card-panel" style="border-color:rgba(255,209,102,.2);">
+      <div class="card-body" style="padding:14px 16px;">
+        <div class="sec-info">
+          <div class="sec-info-title" style="color:var(--yellow);">
+            <i class="bi bi-info-circle"></i> O que é incluído no backup
+          </div>
+          <div>• Pasta <strong>app/</strong> — código do bot e dashboard</div>
+          <div>• Pasta <strong>static/</strong> — assets do frontend</div>
+          <div>• Pasta <strong>database/</strong> — trading_bot.db e configs</div>
+          <div>• Arquivos <strong>.env</strong>, <strong>.secret_key</strong>, <strong>run.py</strong></div>
+          <div style="margin-top:8px;color:var(--text-dim);">
+            Destino: <code style="color:var(--yellow)">backups/backup_YYYYMMDD_HHMMSS/</code>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── MODAIS ───────────────────────────────────────────────── -->
+<!-- Modal: confirmar exclusão de usuário -->
+<div class="modal fade" id="modalDelete" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" style="color:var(--red)"><i class="bi bi-exclamation-triangle-fill"></i> Confirmar Exclusão</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        Excluir o usuário <strong id="del-username" style="color:var(--red)">—</strong>?
+        <p style="color:var(--text-dim);font-size:11px;margin-top:10px;">Esta ação é irreversível.</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-mc" data-bs-dismiss="modal">Cancelar</button>
+        <form id="form-delete" method="POST" style="display:inline">
+          {{ csrf_form.hidden_tag() }}
+          <button type="submit" class="btn-mconfirm-del"><i class="bi bi-trash3-fill"></i> Excluir</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: confirmar limpeza de credenciais -->
+<div class="modal fade" id="modalClean" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" style="color:var(--blue)"><i class="bi bi-key-fill"></i> Limpar Credenciais</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        Remover as chaves API de <strong id="clean-username" style="color:var(--blue)">—</strong>?
+        <p style="color:var(--text-dim);font-size:11px;margin-top:10px;">
+          O usuário precisará recadastrar as chaves para usar o bot.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-mc" data-bs-dismiss="modal">Cancelar</button>
+        <form id="form-clean" method="POST" style="display:inline">
+          {{ csrf_form.hidden_tag() }}
+          <button type="submit" class="btn-mconfirm-clean"><i class="bi bi-eraser-fill"></i> Limpar</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── TOAST AREA ────────────────────────────────────────────── -->
+<div id="toast-area"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+
+<script src="{{ url_for('static', filename='js/admin.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+.env
+.secret_key
+.DS_Store
+*.db
+database/users.json
+database/positions.json
+database/trade_history.csv
+database/bot_config.json
+__pycache__/
+utility
+*.pyc

@@ -1,0 +1,656 @@
+/* ═══════════════════════════════════════════════════════════════
+   CSS CUSTOM PROPERTIES
+   ═══════════════════════════════════════════════════════════════ */
+:root {
+    --bg0:           #04060f;
+    --cyan:          #00e5ff;
+    --cyan-dim:      #00b8d4;
+    --cyan-glow:     rgba(0, 229, 255, 0.15);
+    --magenta:       #e040fb;
+    --green:         #00ff88;
+    --red:           #ff4569;
+    --purple:        #8b5cf6;
+    --purple-bright: #a78bfa;
+    --purple-line:   rgba(139, 92, 246, 0.4);
+    --purple-glow:   rgba(139, 92, 246, 0.25);
+    --yellow:        #f5c518;
+    --text1:         #c8d8f0;   
+    --text2:         #8aa0c0;   
+    --text3:         #4a6080;   
+    --font-mono:     'Share Tech Mono', monospace;
+    --font-ui:       'Exo 2', sans-serif;
+    --border:        rgba(0, 245, 255, 0.12);
+    --border-hot:    rgba(0, 245, 255, 0.45);
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+    height: 100%;
+    background: var(--bg0);
+    color: var(--text1);
+    font-family: var(--font-mono);
+    overflow: hidden;
+}
+
+/* ── EFEITOS CYBERPUNK DE HARDWARE ── */
+body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+        0deg,
+        transparent, transparent 2px,
+        rgba(0, 0, 0, 0.1) 2px, rgba(0, 0, 0, 0.1) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+}
+
+/* Fundo de Placa (Circuit Board PCB) */
+.circuit-board {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background-image: 
+        radial-gradient(circle at 50% 50%, rgba(0, 229, 255, 0.04) 0%, transparent 60%),
+        linear-gradient(90deg, rgba(0, 229, 255, 0.05) 1px, transparent 1px),
+        linear-gradient(0deg, rgba(139, 92, 246, 0.05) 1px, transparent 1px);
+    background-size: 100% 100%, 40px 40px, 40px 40px;
+    opacity: 0.7;
+}
+
+/* Cabos Flat (Ribbon Cables) */
+.flat-cable {
+    position: fixed; height: 18px; z-index: 1;
+    background: repeating-linear-gradient(90deg, #111, #111 4px, #222 4px, #222 8px);
+    border-top: 1px solid var(--purple-line);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 5px 15px rgba(0,0,0,0.8);
+}
+.cable-1 { top: 15%; left: 0; width: 18vw; }
+.cable-2 { bottom: 15%; right: 0; width: 18vw; }
+
+/* Flicker Effect Animation */
+@keyframes flicker {
+    0% { opacity: 0.9; transform: skewX(0deg); }
+    5% { opacity: 0.2; transform: skewX(5deg); }
+    10% { opacity: 0.8; transform: skewX(-5deg); }
+    15% { opacity: 0.1; transform: skewX(0deg); }
+    20% { opacity: 1; transform: skewX(2deg); }
+    25% { opacity: 0.5; transform: skewX(-2deg); }
+    30% { opacity: 0.9; transform: skewX(0deg); }
+    100% { opacity: 1; transform: skewX(0deg); }
+}
+.flicker-effect { animation: flicker 0.2s infinite; }
+
+/* Gradientes atmosféricos */
+.atmosphere {
+    position: fixed; inset: 0;
+    background:
+        radial-gradient(ellipse at 20% 50%, rgba(139, 92, 246, 0.06) 0%, transparent 55%),
+        radial-gradient(ellipse at 80% 20%, rgba(0, 229, 255, 0.04)  0%, transparent 45%),
+        radial-gradient(ellipse at 55% 85%, rgba(224, 64, 251, 0.04) 0%, transparent 45%);
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* Partículas flutuantes */
+.particles {
+    position: fixed; inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    overflow: hidden;
+}
+
+.particle {
+    position: absolute;
+    width: 1px; height: 1px;
+    background: var(--cyan);
+    border-radius: 50%;
+    animation: float linear infinite;
+    opacity: 0;
+}
+
+@keyframes float {
+    0%   { transform: translateY(100vh) translateX(0); opacity: 0; }
+    10%  { opacity: 0.6; }
+    90%  { opacity: 0.6; }
+    100% { transform: translateY(-10px) translateX(var(--drift)); opacity: 0; }
+}
+
+/* ── LAYOUT CENTRAL ── */
+.center {
+    position: relative;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+}
+
+/* ── LOGO ── */
+.logo-block {
+    text-align: center;
+    margin-bottom: 40px;
+    animation: fadeDown 1s ease both;
+}
+
+@keyframes fadeDown {
+    from { opacity: 0; transform: translateY(-20px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+.logo-main {
+    font-size: 36px;
+    font-weight: 900;
+    letter-spacing: 8px;
+    color: var(--purple-bright);
+    text-shadow:
+        0 0 20px var(--purple),
+        0 0 60px rgba(139, 92, 246, 0.4),
+        0 0 100px rgba(139, 92, 246, 0.2);
+    font-family: var(--font-ui);
+    text-transform: uppercase;
+    line-height: 1;
+    position: relative;
+}
+
+.logo-main::before,
+.logo-main::after {
+    content: attr(data-text);
+    position: absolute; inset: 0;
+    background: transparent;
+}
+
+.logo-main::before {
+    color: var(--cyan);
+    animation: glitch1 4s infinite;
+    clip-path: polygon(0 20%, 100% 20%, 100% 40%, 0 40%);
+}
+
+.logo-main::after {
+    color: var(--magenta);
+    animation: glitch2 4s infinite;
+    clip-path: polygon(0 60%, 100% 60%, 100% 80%, 0 80%);
+}
+
+@keyframes glitch1 {
+    0%, 92%, 100% { transform: translate(0); opacity: 0; }
+    93% { transform: translate(-3px,  1px); opacity: 0.7; }
+    94% { transform: translate( 3px, -1px); opacity: 0.7; }
+    95% { transform: translate(0);           opacity: 0; }
+}
+
+@keyframes glitch2 {
+    0%, 95%, 100% { transform: translate(0); opacity: 0; }
+    96% { transform: translate( 3px,  2px); opacity: 0.6; }
+    97% { transform: translate(-3px, -2px); opacity: 0.6; }
+    98% { transform: translate(0);           opacity: 0; }
+}
+
+.logo-sub {
+    font-size: 10px;
+    letter-spacing: 6px;
+    color: var(--text2);
+    margin-top: 6px;
+    text-transform: uppercase;
+}
+
+.logo-version {
+    display: inline-block;
+    font-size: 9px;
+    letter-spacing: 3px;
+    color: var(--cyan);
+    border: 1px solid rgba(0, 229, 255, 0.3);
+    padding: 2px 8px;
+    border-radius: 2px;
+    margin-top: 8px;
+    text-shadow: 0 0 8px var(--cyan);
+}
+
+#clock {
+    font-size: 9px;
+    letter-spacing: 2px;
+    color: var(--text3);
+    margin-top: 6px;
+    text-align: center;
+}
+
+/* ── BOOT TERMINAL ── */
+#bootScreen {
+    width: 440px;
+    background: rgba(3, 7, 18, 0.9);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 16px;
+    position: relative;
+    overflow: hidden;
+    animation: fadeDown 1s 0.3s ease both;
+}
+
+#bootScreen::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--purple-line), transparent);
+}
+
+.boot-header {
+    font-size: 8px;
+    letter-spacing: 2px;
+    color: var(--text3);
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+}
+
+#bootLines {
+    font-size: 10px;
+    line-height: 1.8;
+    color: var(--text2);
+    min-height: 120px;
+}
+
+.boot-line { opacity: 0; animation: lineIn 0.15s ease forwards; }
+@keyframes lineIn { to { opacity: 1; } }
+
+.boot-ok   { color: var(--green); }
+.boot-warn { color: var(--yellow); }
+.boot-err  { color: var(--red); }
+.boot-hi   { color: var(--cyan); }
+
+/* ── BOTÃO START ── */
+#startBtn {
+    display: none;
+    margin-top: 20px;
+    width: 100%;
+    padding: 14px;
+    background: transparent;
+    border: 1px solid var(--purple-line);
+    border-radius: 4px;
+    color: var(--purple-bright);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    transition: all 0.3s;
+    text-shadow: 0 0 10px var(--purple);
+}
+
+#startBtn::before {
+    content: '';
+    position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(0, 245, 255, 0.08), transparent);
+    transform: translateX(-100%);
+    transition: transform 0.5s;
+}
+
+#startBtn:hover::before { transform: translateX(100%); }
+
+#startBtn:hover {
+    border-color: var(--purple-bright);
+    box-shadow: 0 0 20px var(--purple-glow), inset 0 0 20px rgba(139, 92, 246, 0.05);
+    letter-spacing: 6px;
+}
+
+#startBtn.show {
+    display: block;
+    animation: btnReveal 0.6s ease both;
+}
+
+@keyframes btnReveal {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+#startBtn.pulse-anim {
+    animation: btnPulse 2s ease-in-out infinite;
+}
+
+@keyframes btnPulse {
+    0%, 100% { box-shadow: 0 0 8px var(--cyan-glow); }
+    50%       { box-shadow: 0 0 24px rgba(0, 245, 255, 0.35), 0 0 48px rgba(0, 245, 255, 0.1); }
+}
+
+/* ── CARDS LOGIN / REGISTER ── */
+#loginCard,
+#registerCard {
+    display: none;
+    width: 440px;
+    background: rgba(8, 15, 30, 0.95);
+    border: 1px solid var(--border-hot);
+    border-radius: 4px;
+    position: relative;
+    overflow: hidden;
+}
+
+#loginCard.show,
+#registerCard.show {
+    display: block;
+    animation: cardReveal 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes cardReveal {
+    from { opacity: 0; transform: scaleY(0.3) translateY(30px); filter: blur(8px); }
+    to   { opacity: 1; transform: scaleY(1) translateY(0);       filter: blur(0); }
+}
+
+#loginCard::before,
+#registerCard::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 2px;
+    background: linear-gradient(
+        90deg,
+        var(--purple), var(--cyan), var(--magenta), var(--cyan), var(--purple)
+    );
+    background-size: 300%;
+    animation: borderFlow 2s linear infinite;
+}
+
+@keyframes borderFlow {
+    0%   { background-position: 0%   center; }
+    100% { background-position: 300% center; }
+}
+
+#loginCard::after,
+#registerCard::after {
+    content: '';
+    position: absolute; bottom: 0; right: 0;
+    width: 14px; height: 14px;
+    border-bottom: 1px solid var(--purple-bright);
+    border-right: 1px solid var(--purple-bright);
+}
+
+/* ── HEADER DOS CARDS ── */
+.login-header {
+    padding: 14px 18px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: rgba(0, 245, 255, 0.03);
+}
+
+.login-title {
+    font-size: 9px;
+    letter-spacing: 3px;
+    color: var(--purple-bright);
+    text-shadow: 0 0 8px var(--purple);
+    text-transform: uppercase;
+}
+
+.login-dot-row { display: flex; gap: 5px; }
+
+.login-dot { width: 6px; height: 6px; border-radius: 50%; }
+.login-dot:nth-child(1) { background: var(--red);    box-shadow: 0 0 5px var(--red); }
+.login-dot:nth-child(2) { background: var(--yellow); box-shadow: 0 0 5px var(--yellow); }
+.login-dot:nth-child(3) {
+    background: var(--green);
+    box-shadow: 0 0 5px var(--green);
+    animation: pulseGreen 1.5s ease-in-out infinite;
+}
+
+@keyframes pulseGreen {
+    0%, 100% { box-shadow: 0 0 4px rgba(0, 255, 136, 0.5); }
+    50%       { box-shadow: 0 0 10px rgba(0, 255, 136, 0.8); }
+}
+
+/* ── CORPO DOS CARDS ── */
+.login-body {
+    padding: 24px 20px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.input-group { position: relative; }
+
+.input-label {
+    font-size: 8px;
+    letter-spacing: 2px;
+    color: var(--text3);
+    text-transform: uppercase;
+    margin-bottom: 5px;
+    display: block;
+}
+
+.input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.input-icon {
+    position: absolute;
+    left: 10px;
+    font-size: 11px;
+    color: var(--text3);
+    transition: color 0.2s;
+    z-index: 1;
+    pointer-events: none;
+}
+
+.login-input {
+    width: 100%;
+    background: rgba(3, 7, 18, 0.8);
+    border: 1px solid var(--text3);
+    border-radius: 3px;
+    padding: 10px 12px 10px 32px;
+    color: var(--text1);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 1px;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+    caret-color: var(--purple-bright);
+}
+
+.login-input::placeholder { color: var(--text3); }
+
+.login-input:focus {
+    border-color: var(--purple-bright);
+    box-shadow: 0 0 0 1px var(--purple-glow), 0 0 12px var(--purple-glow);
+}
+
+.input-line {
+    position: absolute;
+    bottom: -1px; left: 0;
+    height: 1px; width: 0;
+    background: var(--purple-bright);
+    box-shadow: 0 0 6px var(--purple);
+    transition: width 0.3s ease;
+    pointer-events: none;
+}
+
+.login-input:focus ~ .input-line  { width: 100%; }
+.login-input:focus ~ .input-icon  { color: var(--cyan); }
+
+/* ── BOTÕES ── */
+.login-btn {
+    width: 100%;
+    padding: 12px;
+    background: linear-gradient(90deg, rgba(139, 92, 246, 0.1), rgba(0, 229, 255, 0.08));
+    border: 1px solid var(--purple-line);
+    border-radius: 3px;
+    color: var(--purple-bright);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.25s;
+    text-shadow: 0 0 8px var(--purple);
+    position: relative;
+    overflow: hidden;
+}
+
+.login-btn::before {
+    content: '';
+    position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(0, 245, 255, 0.12), transparent);
+    transform: translateX(-100%);
+    transition: transform 0.4s;
+}
+
+.login-btn:hover::before { transform: translateX(100%); }
+
+.login-btn:hover {
+    border-color: var(--purple-bright);
+    box-shadow: 0 0 20px var(--purple-glow);
+    letter-spacing: 5px;
+}
+
+.login-btn:active { transform: scale(0.98); }
+
+.login-btn.loading {
+    pointer-events: none;
+    opacity: 0.6;
+}
+
+.btn-secondary {
+    background: transparent;
+    border: 1px solid var(--text3);
+    color: var(--text2);
+    text-shadow: none;
+    margin-top: 4px;
+}
+
+.btn-secondary:hover {
+    border-color: var(--cyan-dim);
+    color: var(--cyan);
+    box-shadow: none;
+    letter-spacing: 3px; 
+}
+
+/* ── MENSAGENS DE ERRO E AVISOS ── */
+#loginError,
+#registerError {
+    display: none;
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--red);
+    text-shadow: 0 0 6px var(--red);
+    text-align: center;
+    padding: 6px;
+    border: 1px solid rgba(255, 62, 108, 0.2);
+    border-radius: 3px;
+    background: rgba(255, 62, 108, 0.05);
+}
+
+#loginError.show,
+#registerError.show {
+    display: block;
+    animation: errShake 0.4s ease;
+}
+
+@keyframes errShake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-6px); }
+    40% { transform: translateX( 6px); }
+    60% { transform: translateX(-4px); }
+    80% { transform: translateX( 4px); }
+}
+
+.login-footer {
+    padding: 8px 20px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 8px;
+    letter-spacing: 1.5px;
+    color: var(--text3);  
+    border-top: 1px solid var(--border);
+}
+
+.status-dot {
+    display: inline-block;
+    width: 5px; height: 5px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 5px var(--green);
+    margin-right: 5px;
+    animation: pulseGreen 2s ease-in-out infinite;
+}
+
+#loginWarning {
+    display: none;
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--yellow);
+    text-align: center;
+    padding: 8px 10px;
+    border: 1px solid rgba(245, 197, 24, 0.3);
+    border-radius: 3px;
+    background: rgba(245, 197, 24, 0.06);
+    margin-top: 6px;
+    line-height: 1.5;
+}
+
+/* ── COMPLEMENTO 2FA (Para manter a estética dos Circuitos) ── */
+#mfaBlock {
+    margin-top: 14px;
+    padding: 10px;
+    border: 1px solid rgba(245, 197, 24, 0.2);
+    background: rgba(245, 197, 24, 0.03);
+}
+
+#mfaCode {
+    color: var(--yellow) !important;
+    border-color: var(--yellow) !important;
+    text-align: center;
+    letter-spacing: 8px;
+    font-size: 18px;
+}
+
+#mfaCode:focus {
+    box-shadow: 0 0 12px rgba(245, 197, 24, 0.3);
+}
+
+/* ── AJUSTES PARA O NOVO FLUXO ── */
+
+/* 1. Garantir que a tela inicial seja centralizada */
+#startScreen {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+}
+
+/* 2. Estilo do botão de iniciar (ajustado para o novo id) */
+#mainStartBtn {
+    padding: 15px 40px;
+    background: transparent;
+    border: 1px solid var(--purple-line);
+    color: var(--purple-bright);
+    font-family: var(--font-mono);
+    font-size: 14px;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.3s;
+    text-shadow: 0 0 10px var(--purple);
+}
+
+#mainStartBtn:hover {
+    border-color: var(--purple-bright);
+    box-shadow: 0 0 20px var(--purple-glow);
+    letter-spacing: 6px;
+}
+
+/* 3. Ajuste do Boot para tela cheia de terminal */
+#bootScreen {
+    width: 440px;
+    background: rgba(3, 7, 18, 0.95);
+    border: 1px solid var(--border-hot);
+    border-radius: 4px;
+    padding: 20px;
+}
+
+/* 4. Garantir que as partes que não fazem parte do boot não fiquem na tela */
+.hidden {
+    display: none !important;
+}
+

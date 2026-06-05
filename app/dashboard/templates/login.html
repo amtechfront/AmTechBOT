@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AmtechBot ETH — ACCESS</title>
+    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Exo+2:wght@300;400;600;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/login.css') }}">
+</head>
+<body>
+
+    <!-- ✅ CSRF token movido para dentro do body -->
+    <input type="hidden" id="csrf_token" value="{{ csrf_token() }}">
+
+    <div class="circuit-board"></div>
+    <div class="atmosphere"></div>
+    <div class="particles" id="particles"></div>
+
+    <div class="center">
+        <div class="logo-block">
+            <div class="logo-main" data-text="AMTECHBOT">AMTECHBOT</div>
+            <div class="logo-sub">Algorithmic Trading System</div>
+            <div class="logo-version">ETH · LIVE</div>
+            <div id="clock"></div>
+        </div>
+
+        <div id="startScreen">
+            <button id="mainStartBtn">[ INICIAR SISTEMA ]</button>
+        </div>
+
+        <div id="loginCard" style="display: none;">
+            <div class="login-header">
+                <span class="login-title">AUTENTICAÇÃO</span>
+                <div class="login-dot-row">
+                    <div class="login-dot"></div>
+                    <div class="login-dot"></div>
+                    <div class="login-dot"></div>
+                </div>
+            </div>
+            <div class="login-body">
+                <div id="loginError"></div>
+                
+                <div class="input-group">
+                    <label class="input-label">Usuário</label>
+                    <div class="input-wrap">
+                        <span class="input-icon">◈</span>
+                        <input type="text" class="login-input" id="username" placeholder="user_id">
+                        <div class="input-line"></div>
+                    </div>
+                </div>
+
+                <div class="input-group">
+                    <label class="input-label">Senha</label>
+                    <div class="input-wrap">
+                        <span class="input-icon">◆</span>
+                        <input type="password" class="login-input" id="password" placeholder="••••••••">
+                        <div class="input-line"></div>
+                    </div>
+                </div>
+
+                <div class="input-group" id="mfaBlock" style="display: none;">
+                    <label class="input-label" style="color: var(--yellow);">AUTENTICAÇÃO 2FA EXIGIDA</label>
+                    <div class="input-wrap">
+                        <span class="input-icon" style="color: var(--yellow);">◬</span>
+                        <input type="text" class="login-input" id="mfaCode" placeholder="000000" maxlength="6" style="text-align: center; letter-spacing: 5px;">
+                        <div class="input-line" style="background: var(--yellow);"></div>
+                    </div>
+                </div>
+
+                <button class="login-btn" id="loginBtn">AUTENTICAR</button>
+                <button class="login-btn btn-secondary" id="registerNavBtn">CRIAR NOVA CONTA</button>
+            </div>
+            <div class="login-footer">
+                <span><span class="status-dot"></span>SISTEMA ONLINE</span>
+                <span>v6.4 ETH</span>
+            </div>
+        </div>
+
+        <div id="bootScreen" style="display: none;">
+            <div class="boot-header">
+                <span>SYSTEM INIT SEQUENCE</span>
+                <span id="bootPct">0%</span>
+            </div>
+            <div id="bootLines"></div>
+        </div>
+
+        <div id="registerCard" style="display: none;"></div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/login.js') }}"></script>
+</body>
+</html>
