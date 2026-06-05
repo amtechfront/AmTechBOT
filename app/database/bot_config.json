@@ -1,8 +1,0 @@
-{
-    "stop_loss": 0.015,
-    "min_profit_to_trail": 0.01,
-    "trailing_stop": 0.005,
-    "tp_partial_pct": 0.025,
-    "tp_partial_qty": 0.5,
-    "risk_per_trade": 0.98
-}

@@ -1,19 +1,23 @@
+# Segredos e Configurações Locais
 .env
 .secret_key
-.DS_Store
+.fernet_key
+
+# Banco de Dados e Logs
 *.db
-backup_bot.bat
 *.sqlite3
+*.db-shm
+*.db-wal
 *.log
+database/
 *.json
 *.csv
-database
-database/users.json
-database/positions.json
-database/trade_history.csv
-database/bot_config.json
+
+# Sistema e Backup
+.DS_Store
+backup_bot.bat
 __pycache__/
-utility
-trading_bot.db-shm
-trading_bot.db-wal
 *.pyc
+
+# Pastas de Utilidade
+utility/
