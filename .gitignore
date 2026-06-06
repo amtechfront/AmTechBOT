@@ -1,23 +1,22 @@
-# Segredos e Configurações Locais
-.env
-.secret_key
+# Segurança — NUNCA subir
 .fernet_key
+.secret_key
+.env
+*.env
 
-# Banco de Dados e Logs
-*.db
-*.sqlite3
-*.db-shm
-*.db-wal
-*.log
-database/
-*.json
-*.csv
+# Banco de dados
+app/database/trading_bot.db
+app/database/*.db-wal
+app/database/*.db-shm
 
-# Sistema e Backup
-.DS_Store
-backup_bot.bat
+# Python
 __pycache__/
-*.pyc
 
-# Pastas de Utilidade
-utility/
+
+# Logs
+logs/
+*.log
+
+# Sistema
+.DS_Store
+Thumbs.db
