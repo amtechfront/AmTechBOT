@@ -11,7 +11,7 @@ Responsabilidades:
 Uso no dashboard_server.py:
     from app.security import encrypt_credential, decrypt_credential, validate_config
 
-Uso no bot_v6.4.py:
+Uso no bot_v6.py:
     from app.security import is_market_safe
 """
 
@@ -48,7 +48,6 @@ def _get_fernet():
             log.error("FERNET_KEY inválida no ambiente. Verifique o .env")
             raise
 
-    # Fallback: arquivo local
     key_file = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         ".fernet_key"
@@ -68,15 +67,6 @@ def _get_fernet():
 
 
 def encrypt_credential(plain_text: str) -> str:
-    """
-    Criptografa uma string (ex: api_key, secret_key) com Fernet.
-    Retorna string base64 segura para armazenar no banco.
-
-    Uso:
-        encrypted = encrypt_credential(raw_api_key)
-        user.api_key = encrypted
-        db.session.commit()
-    """
     if not plain_text:
         return ""
     f = _get_fernet()
@@ -84,13 +74,6 @@ def encrypt_credential(plain_text: str) -> str:
 
 
 def decrypt_credential(cipher_text: str) -> str:
-    """
-    Descriptografa uma credencial armazenada no banco.
-    Retorna string vazia se falhar (chave errada ou dado corrompido).
-
-    Uso:
-        raw_key = decrypt_credential(user.api_key)
-    """
     if not cipher_text:
         return ""
     try:
@@ -102,15 +85,11 @@ def decrypt_credential(cipher_text: str) -> str:
 
 
 def is_encrypted(value: str) -> bool:
-    """
-    Verifica heuristicamente se um valor já está criptografado com Fernet.
-    Evita dupla criptografia ao atualizar chaves.
-    """
     if not value:
         return False
     try:
         raw = base64.urlsafe_b64decode(value + "==")
-        return raw[:4] == b"\x80"  # magic byte do Fernet
+        return raw[:4] == b"\x80"
     except Exception:
         return False
 
@@ -119,10 +98,7 @@ def is_encrypted(value: str) -> bool:
 # 2. VALIDAÇÃO DE INPUT — endpoints /api/config e /api/credentials
 # ══════════════════════════════════════════════════════════════
 
-# Limites aceitos para cada parâmetro de configuração do bot.
-# Qualquer valor fora desses limites é rejeitado com erro 400.
 CONFIG_RULES: dict[str, tuple[float, float, str]] = {
-    #  chave                  min     max    descrição humana
     "stop_loss":           (0.005, 0.050, "Stop Loss entre 0.5% e 5%"),
     "min_profit_to_trail": (0.005, 0.100, "Lucro mínimo para trail entre 0.5% e 10%"),
     "trailing_stop":       (0.002, 0.050, "Trailing stop entre 0.2% e 5%"),
@@ -133,26 +109,13 @@ CONFIG_RULES: dict[str, tuple[float, float, str]] = {
 
 
 def validate_config(raw_data: dict) -> tuple[dict, list[str]]:
-    """
-    Valida e sanitiza o payload do endpoint POST /api/config.
-
-    Retorna:
-        (config_limpa, erros)
-        Se erros estiver vazio, config_limpa está pronta para salvar.
-
-    Uso no dashboard_server.py:
-        cfg, errors = validate_config(request.get_json())
-        if errors:
-            return jsonify({"ok": False, "errors": errors}), 400
-        save_config(cfg)  # db_manager
-    """
     cleaned = {}
     errors  = []
 
     for key, (min_val, max_val, description) in CONFIG_RULES.items():
         raw = raw_data.get(key)
         if raw is None:
-            continue  # campo omitido → não altera
+            continue
 
         try:
             value = float(raw)
@@ -170,7 +133,6 @@ def validate_config(raw_data: dict) -> tuple[dict, list[str]]:
 
         cleaned[key] = value
 
-    # Regras cruzadas — validações que dependem de múltiplos campos
     sl  = cleaned.get("stop_loss",           raw_data.get("stop_loss",           0.015))
     mpt = cleaned.get("min_profit_to_trail", raw_data.get("min_profit_to_trail", 0.010))
     try:
@@ -187,12 +149,6 @@ def validate_config(raw_data: dict) -> tuple[dict, list[str]]:
 
 
 def validate_credentials(raw_data: dict) -> tuple[dict, list[str]]:
-    """
-    Valida o payload do endpoint POST /api/credentials.
-
-    Retorna:
-        ({"api_key": ..., "secret_key": ...}, erros)
-    """
     errors = []
     api_key    = str(raw_data.get("api_key",    "")).strip()
     secret_key = str(raw_data.get("secret_key", "")).strip()
@@ -212,76 +168,133 @@ def validate_credentials(raw_data: dict) -> tuple[dict, list[str]]:
 
 # ══════════════════════════════════════════════════════════════
 # 3. is_market_safe() — filtro de sanidade antes de qualquer trade
+#
+# REFATORAÇÕES v6.5:
+#   • Filtro de tendência reforçado: EMA20 < EMA50 bloqueia reversões
+#   • Filtro de exaustão: RSI deve ser < 45 para confirmar venda real
+#   • Logging detalhado de auditoria quando trade é bloqueado
+#   • Suporte a cooldown pós-STOP com score mínimo elevado (via parâmetro)
+#   • ATR máximo tornável configurável via config
 # ══════════════════════════════════════════════════════════════
 
 def is_market_safe(
     price: float,
     indicators: dict,
     config: Optional[dict] = None,
+    *,
+    mode: str = "REVERSAL",
+    after_stop_cooldown: bool = False,
 ) -> tuple[bool, str]:
     """
     Filtro de sanidade que roda ANTES de place_market_order no bot.
 
     Parâmetros:
-        price      : preço atual do ativo
-        indicators : dict com ema200, atr_pct, rsi, ema20, ema50
-                     (mesmo dict calculado antes da compra)
-        config     : dict com limites dinâmicos (opcional, usa padrões se None)
+        price               : preço atual do ativo
+        indicators          : dict com ema200, atr_pct, rsi, ema20, ema50
+        config              : dict com limites dinâmicos (opcional)
+        mode                : "REVERSAL" ou "PUMP" — PUMP bypassa filtros de RSI/EMA20
+        after_stop_cooldown : True se a última operação foi STOP no período de cooldown.
+                              Quando True, exige RSI ainda mais baixo (< 38) e
+                              avisa que o score_min foi elevado no bot.
 
     Retorna:
         (True,  "OK")                          → trade permitido
         (False, "motivo legível pelo logger")  → trade bloqueado
 
-    Uso no bot_v6.4.py, logo antes de _execute_buy():
-        safe, reason = is_market_safe(price, indicators)
+    NOTA: O log de auditoria detalhado (valores de EMA20/EMA50/RSI/ATR)
+    é produzido aqui e deve ser capturado pelo logger do bot com level WARNING.
+
+    Uso no bot_v6.py:
+        safe, reason = is_market_safe(price, raw_indicators,
+                                      mode=trade_mode,
+                                      after_stop_cooldown=_in_stop_cooldown(symbol))
         if not safe:
-            logger.warning(f"🚫 Trade bloqueado: {reason}")
+            logger.warning("🚫 %s bloqueado: %s", symbol, reason)
             continue
     """
     cfg = config or {}
 
-    # ── 1. Validação básica dos dados ──────────────────────────────
-    if not price or price <= 0:
-        return False, "Preço inválido ou zero."
+    # ── Snapshot dos indicadores para auditoria ────────────────────────────────
+    ema200  = indicators.get("ema200")
+    ema50   = indicators.get("ema50")
+    ema20   = indicators.get("ema20")
+    atr_pct = indicators.get("atr_pct")
+    rsi     = indicators.get("rsi")
 
-    ema200   = indicators.get("ema200")
-    ema50    = indicators.get("ema50")
-    ema20    = indicators.get("ema20")
-    atr_pct  = indicators.get("atr_pct")
-    rsi      = indicators.get("rsi")
-
-    # ── 2. Filtro de tendência — não compra abaixo da EMA200 ───────
-    # (mercado em tendência de baixa de longo prazo)
-    if ema200 and price < ema200 * 0.995:   # 0.5% de margem para evitar falsos negativos
-        return False, (
-            f"Preço (${price:.2f}) abaixo da EMA200 (${ema200:.2f}). "
-            "Tendência de baixa — aguardando recuperação."
+    def _audit() -> str:
+        """Linha de auditoria padronizada para todos os bloqueios."""
+        return (
+            f"[AUDIT] EMA20={ema20:.2f if ema20 else 'N/A'} "
+            f"EMA50={ema50:.2f if ema50 else 'N/A'} "
+            f"RSI={rsi:.1f if rsi else 'N/A'} "
+            f"ATR%={atr_pct:.2f if atr_pct else 'N/A'} "
+            f"EMA200={ema200:.2f if ema200 else 'N/A'} "
+            f"mode={mode} cooldown_stop={after_stop_cooldown}"
         )
 
-    # ── 3. Filtro de volatilidade excessiva ────────────────────────
-    # ATR > 3% = mercado em modo de pânico/pump extremo
+    # ── 1. Validação básica dos dados ──────────────────────────────────────────
+    if not price or price <= 0:
+        return False, f"Preço inválido ou zero. {_audit()}"
+
+    # ── 2. Filtro de tendência: não compra abaixo da EMA200 ───────────────────
+    # Margem de 0.5% para evitar falsos negativos em toque na EMA200
+    if ema200 and price < ema200 * 0.995:
+        return False, (
+            f"Preço (${price:.2f}) abaixo da EMA200 (${ema200:.2f}). "
+            f"Tendência de baixa de longo prazo. {_audit()}"
+        )
+
+    # ── 3. Filtro de tendência de curto prazo: EMA20 < EMA50 ─────────────────
+    # NOVO v6.5: em reversões, não entramos se EMA20 ainda está abaixo da EMA50.
+    # Isso bloqueia entradas no meio de tendências de queda onde o score pode
+    # ser artificialmente alto por candles de alívio.
+    # PUMP bypassa este filtro (pode ocorrer mesmo com EMAs comprimidas).
+    if mode == "REVERSAL" and ema20 and ema50:
+        if ema20 < ema50:
+            return False, (
+                f"EMA20 (${ema20:.2f}) < EMA50 (${ema50:.2f}): "
+                f"tendência de curto prazo ainda negativa. Reversão bloqueada. {_audit()}"
+            )
+
+    # ── 4. Filtro de exaustão vendedora: RSI < 45 ────────────────────────────
+    # NOVO v6.5: reversões legítimas requerem que houve venda real antes.
+    # RSI >= 45 significa que o mercado não chegou a sobrevenda — risco de
+    # "bull trap" em continuação de queda.
+    # Em cooldown pós-STOP, exigimos RSI ainda mais baixo (< 38).
+    # PUMP bypassa este filtro.
+    if mode == "REVERSAL" and rsi is not None:
+        rsi_limit = float(cfg.get("rsi_reversal_limit", 38.0 if after_stop_cooldown else 45.0))
+        if rsi >= rsi_limit:
+            label = "cooldown pós-STOP" if after_stop_cooldown else "padrão"
+            return False, (
+                f"RSI={rsi:.1f} >= {rsi_limit:.0f} (limite {label}): "
+                f"mercado sem exaustão vendedora suficiente. {_audit()}"
+            )
+
+    # ── 5. Filtro de volatilidade excessiva ───────────────────────────────────
+    # ATR > 3% = mercado em pânico/pump extremo, ruído incontrolável
     atr_max = float(cfg.get("atr_max_pct", 3.0))
     if atr_pct and atr_pct > atr_max:
         return False, (
             f"Volatilidade excessiva: ATR={atr_pct:.2f}% > limite {atr_max:.1f}%. "
-            "Risco de ruído/manipulação."
+            f"Risco de manipulação/ruído. {_audit()}"
         )
 
-    # ── 4. Filtro de RSI extremamente sobrecomprado ────────────────
-    # RSI > 80 numa entrada de reversão é sinal de topo iminente
+    # ── 6. Filtro de RSI extremamente sobrecomprado ───────────────────────────
+    # Relevante principalmente para PUMP: RSI > 80 = topo iminente
     rsi_max = float(cfg.get("rsi_overbought_block", 80.0))
     if rsi and rsi > rsi_max:
         return False, (
-            f"RSI={rsi:.1f} acima de {rsi_max:.0f} — mercado sobrecomprado. "
-            "Risco de topo."
+            f"RSI={rsi:.1f} > {rsi_max:.0f}: sobrecomprado — risco de topo. {_audit()}"
         )
 
-    # ── 5. Filtro de compressão de EMAs ───────────────────────────
-    # EMA20 muito abaixo da EMA50 = momentum de queda ainda ativo
-    if ema20 and ema50 and ema20 < ema50 * 0.985:
+    # ── 7. Filtro de compressão de EMAs (REMOVIDO da lógica geral) ───────────
+    # Este filtro foi incorporado no item 3 (EMA20 < EMA50) com lógica mais
+    # precisa. Mantemos apenas como reforço extra para PUMP mode:
+    if mode == "PUMP" and ema20 and ema50 and ema20 < ema50 * 0.985:
         return False, (
-            f"EMA20 (${ema20:.2f}) muito abaixo da EMA50 (${ema50:.2f}). "
-            "Momentum de queda ainda ativo."
+            f"EMA20 (${ema20:.2f}) muito abaixo da EMA50 (${ema50:.2f}) "
+            f"mesmo para PUMP — momentum de queda ativo. {_audit()}"
         )
 
     return True, "OK"
@@ -292,13 +305,6 @@ def is_market_safe(
 # ══════════════════════════════════════════════════════════════
 
 def require_env(key: str) -> str:
-    """
-    Retorna o valor de uma variável de ambiente obrigatória.
-    Lança RuntimeError com mensagem clara se não estiver definida.
-
-    Uso:
-        api_key = require_env("COINEX_API_KEY")
-    """
     value = os.getenv(key, "").strip()
     if not value:
         raise RuntimeError(
@@ -309,7 +315,6 @@ def require_env(key: str) -> str:
 
 
 def get_env(key: str, default: str = "") -> str:
-    """Versão opcional de require_env — retorna default se ausente."""
     return os.getenv(key, default).strip()
 
 
@@ -329,39 +334,29 @@ if __name__ == "__main__":
     print(f"Match    : {api_key == dec}")
     print(f"Dupla enc evitada: {is_encrypted(enc)}")
 
-    print("\n── Validação de Config ──────────────────────")
-    payload_ok = {
-        "stop_loss": 0.015,
-        "min_profit_to_trail": 0.020,
-        "trailing_stop": 0.008,
-        "risk_per_trade": 0.95,
-    }
-    cfg, errs = validate_config(payload_ok)
-    print(f"Config OK  : {cfg} | Erros: {errs}")
+    print("\n── is_market_safe — testes v6.5 ─────────────")
 
-    payload_bad = {
-        "stop_loss": 0.20,        # acima do limite
-        "min_profit_to_trail": 0.005,  # menor que stop_loss
-        "risk_per_trade": "abc",  # não numérico
-    }
-    cfg2, errs2 = validate_config(payload_bad)
-    print(f"Config BAD : {cfg2} | Erros: {errs2}")
+    # Bloqueado: EMA200
+    s, r = is_market_safe(2100.0, {"ema200": 2200.0, "ema50": 2090.0, "ema20": 2080.0, "atr_pct": 1.2, "rsi": 38})
+    print(f"[EMA200]   safe={s} | {r[:70]}")
 
-    print("\n── is_market_safe ───────────────────────────")
-    safe, reason = is_market_safe(
-        price=2100.0,
-        indicators={"ema200": 2200.0, "ema50": 2080.0, "ema20": 2060.0, "atr_pct": 1.2, "rsi": 45}
-    )
-    print(f"Bloqueado (EMA200): {safe} — {reason}")
+    # Bloqueado: EMA20 < EMA50 em REVERSAL
+    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2090.0, "ema20": 2060.0, "atr_pct": 1.2, "rsi": 38}, mode="REVERSAL")
+    print(f"[EMA trend] safe={s} | {r[:70]}")
 
-    safe2, reason2 = is_market_safe(
-        price=2100.0,
-        indicators={"ema200": 1900.0, "ema50": 2080.0, "ema20": 2070.0, "atr_pct": 1.2, "rsi": 45}
-    )
-    print(f"Permitido          : {safe2} — {reason2}")
+    # Bloqueado: RSI muito alto para reversão
+    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2060.0, "ema20": 2070.0, "atr_pct": 1.2, "rsi": 50}, mode="REVERSAL")
+    print(f"[RSI 50]   safe={s} | {r[:70]}")
 
-    safe3, reason3 = is_market_safe(
-        price=2100.0,
-        indicators={"ema200": 1900.0, "ema50": 2080.0, "ema20": 2070.0, "atr_pct": 4.5, "rsi": 45}
-    )
-    print(f"Bloqueado (ATR)    : {safe3} — {reason3}")
+    # Bloqueado: RSI alto em cooldown pós-STOP (exige < 38)
+    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2060.0, "ema20": 2070.0, "atr_pct": 1.2, "rsi": 41},
+                          mode="REVERSAL", after_stop_cooldown=True)
+    print(f"[RSI cooldown] safe={s} | {r[:70]}")
+
+    # Permitido: todas as condições OK
+    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2060.0, "ema20": 2070.0, "atr_pct": 1.2, "rsi": 36}, mode="REVERSAL")
+    print(f"[OK]       safe={s} | {r}")
+
+    # PUMP com EMAs comprimidas: permitido se ema20 não está 1.5% abaixo da ema50
+    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2060.0, "ema20": 2058.0, "atr_pct": 1.2, "rsi": 60}, mode="PUMP")
+    print(f"[PUMP]     safe={s} | {r}")
