@@ -62,7 +62,7 @@ from app.dashboard.indicators import (
     calc_rsi, calc_ema, calc_bollinger,
     calc_atr, calc_macd, calc_score_reversal,
 )
-from app.database.db_manager import get_all_positions, get_ml_dataset
+from app.database.db_manager import get_all_positions, get_all_trades, get_ml_dataset
 from app.security import (
     encrypt_credential, decrypt_credential,
     validate_config, validate_credentials,
@@ -282,6 +282,21 @@ def _current_user() -> "User | None":
     return db.session.execute(db.select(User).filter_by(username=username)).scalar_one_or_none() if username else None
 
 
+def get_api_credentials(user_id: int) -> dict:
+    """Retorna as credenciais de API descriptografadas para o usuário informado."""
+    user = db.session.get(User, int(user_id))
+    if not user:
+        return {}
+    try:
+        api_key = decrypt_credential(user.api_key) if user.api_key else None
+        secret_key = decrypt_credential(user.secret_key or "") if user.secret_key else None
+    except Exception as exc:
+        logger.warning(f"[credentials] decryption falhou para usuário {user_id}: {exc}")
+        api_key = None
+        secret_key = None
+    return {"api_key": api_key, "secret_key": secret_key}
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # 🔒 DECORATOR — compatibilidade Flask-Login + session legada
 # ══════════════════════════════════════════════════════════════════════════════
@@ -373,9 +388,11 @@ def compute_stats(history: list) -> dict:
     Calcula PnL total/mensal/diário e win-rate.
     Suporta dicts do banco (pnl_usd/closed_at) e CSV legado (PnL$/Timestamp).
     """
+    # CORREÇÃO: banco usa side='BUY' em todos os registros.
+    # Trade fechado = tem exit_reason preenchido (TRAIL, STOP, BREAKEVEN, TP_PARTIAL)
     sells = [
         r for r in history
-        if str(r.get("side", r.get("Side", ""))).upper() == "SELL"
+        if r.get("exit_reason") or str(r.get("side", r.get("Side", ""))).upper() == "SELL"
     ]
     total_pnl = month_pnl = today_pnl = 0.0
     wins = losses = 0
@@ -569,7 +586,10 @@ def auth_login():
         logger.info(f"[auth] login OK: {username} ({ip})")
 
         # Redirecionamento inteligente
-        if not user.api_key or not user.secret_key:
+        creds = get_api_credentials(user.id) 
+
+        if not creds or not creds.get("api_key") or not creds.get("secret_key"):
+            logger.info(f"[auth] Usuário {username} sem API configurada, redirecionando.")
             return jsonify({
                 "ok": True,
                 "redirect": url_for("index") + "#api-config",
@@ -768,7 +788,8 @@ def toggle_bot():
     user.bot_enabled = new_status
     db.session.commit()
     logger.info(f"[bot] {user.username} — bot_enabled={new_status}")
-    return jsonify({"success": True, "new_status": new_status})
+    # Retorna bot_enabled para o JS poder chamar _applyBotStatus diretamente
+    return jsonify({"success": True, "bot_enabled": new_status})
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -989,13 +1010,18 @@ def api_history():
 @app.route("/api/stats")
 @scoped_to_user
 def api_stats():
+    # exclude_sentinels=False para incluir trades migrados do CSV (indicators_valid=0)
     history = get_ml_dataset(user_id=g.user_id, exclude_sentinels=False)
     stats   = compute_stats(history)
+    # CORREÇÃO: retorna snake_case para compatibilidade com o JS (updateStats)
     return jsonify({
-        "totalTrades": stats["total_trades"],
-        "wins":        stats["wins"],
-        "losses":      stats["losses"],
-        "winRate":     stats["win_rate"],
+        "total_trades":   stats.get("total_trades",   0),
+        "wins":           stats.get("wins",           0),
+        "losses":         stats.get("losses",         0),
+        "win_rate":       stats.get("win_rate",       0),
+        "total_pnl_usd":  stats.get("total_pnl_usd",  0),
+        "month_pnl_usd":  stats.get("month_pnl_usd",  0),
+        "today_pnl_usd":  stats.get("today_pnl_usd",  0),
     })
 
 
@@ -1078,23 +1104,11 @@ def index():
 # ══════════════════════════════════════════════════════════════════════════════
 # 🏁 INICIALIZAÇÃO
 # ══════════════════════════════════════════════════════════════════════════════
-def _seed_default_user() -> None:
-    u = os.getenv("DEFAULT_USER")
-    p = os.getenv("DEFAULT_PASS")
-    if not u or not p:
-        return
-    if db.session.execute(db.select(User).filter_by(username=u)).scalar_one_or_none():
-        return
-    user = User(username=u, is_admin=True)
-    user.set_password(p)
-    db.session.add(user)
-    db.session.commit()
-    logger.info(f"[init] usuário padrão criado: {u}")
 
 
 with app.app_context():
     db.create_all()
-    _seed_default_user()
+    
 
 
 # ══════════════════════════════════════════════════════════════════════════════

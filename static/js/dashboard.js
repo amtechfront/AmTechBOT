@@ -286,11 +286,22 @@ function updateChart(data, history) {
 function buildPnlChart(history) {
     const canvas = document.getElementById('pnlCanvas');
     if (!canvas) return;
-    const sells  = history.filter(r => r.Side === 'SELL').slice(-20);
-    const labels = sells.map(r => r.Timestamp ? r.Timestamp.slice(11, 16) : '');
-    const vals   = sells.map(r => parseFloat((r['PnL$'] || '0').replace('+', '')) || 0);
+
+    // Banco usa side='BUY' em todos os registros — trade fechado = tem exit_reason
+    const closed = (history || []).filter(r => r.exit_reason && r.exit_reason !== '').slice(-20);
+
+    if (closed.length === 0) return;
+
+    // Label: data MM-DD do fechamento (closed_at) ou abertura (timestamp)
+    const labels = closed.map(r => {
+        const ts = r.closed_at || r.timestamp || '';
+        return ts.length >= 10 ? ts.slice(5, 10) : '—';
+    });
+    const vals   = closed.map(r => parseFloat(r.pnl_usd || 0));
     const colors = vals.map(v => v >= 0 ? 'rgba(0,255,136,0.7)' : 'rgba(255,62,108,0.7)');
-    if (window.pnlChart) window.pnlChart.destroy();
+
+    if (window.pnlChart) { window.pnlChart.destroy(); window.pnlChart = null; }
+
     window.pnlChart = new Chart(canvas, {
         type: 'bar',
         data: { labels, datasets: [{ data: vals, backgroundColor: colors, borderWidth: 0 }] },
@@ -299,7 +310,7 @@ function buildPnlChart(history) {
             plugins: { legend: { display: false } },
             scales: {
                 x: { ticks: { color: '#5a7090', font: { size: 9 }, maxRotation: 0 }, grid: { color: 'rgba(30,45,69,0.15)' } },
-                y: { ticks: { color: '#5a7090', font: { size: 9 } },                 grid: { color: 'rgba(30,45,69,0.15)' } },
+                y: { ticks: { color: '#5a7090', font: { size: 9 } }, grid: { color: 'rgba(30,45,69,0.15)' } },
             },
         },
     });
@@ -649,47 +660,110 @@ function updateUI(data) {
 function updateHistory(history) {
     const tbody = document.getElementById('histBody');
     if (!tbody) return;
-    if (!history || history.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text2);padding:12px;">Sem histórico</td></tr>';
-    } else {
-        tbody.innerHTML = [...history].reverse().slice(0, 50).map(r => {
-            const isBuy  = (r.Side || '') === 'BUY';
-            const pnlNum = parseFloat((r['PnL$'] || '0').replace('+', '')) || 0;
-            const color  = pnlNum > 0 ? 'var(--green)' : pnlNum < 0 ? 'var(--red)' : 'var(--text2)';
-            return `<tr>
-                <td style="color:var(--text2)">${(r.Timestamp || '').slice(11, 16)}</td>
-                <td class="${isBuy ? 'hist-buy' : 'hist-sell'}">${r.Side}</td>
-                <td>$${parseFloat(r.Price || 0).toFixed(2)}</td>
-                <td style="color:${color}">${r['PnL%'] || ''}</td>
-                <td style="color:${color}">${r['PnL$'] || ''}</td>
-                <td style="color:var(--text2);font-size:10px">${r.Reason || ''}</td>
-            </tr>`;
-        }).join('');
+
+    // Trades fechados = têm exit_reason preenchido (banco usa side='BUY' em todos os registros)
+    const closed = (history || []).filter(r => r.exit_reason && r.exit_reason !== '');
+
+    if (closed.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text2);padding:12px;">Sem histórico de trades fechados</td></tr>';
+        return;
     }
-    const stats = window._lastState?.stats;
-    if (stats) {
-        const setEl = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
-        setEl('winRateVal',    (stats.win_rate     ?? 0).toFixed(1) + '%');
-        setEl('winsVal',        stats.wins         ?? 0);
-        setEl('lossesVal',      stats.losses       ?? 0);
-        setEl('totalTradesVal', stats.total_trades ?? 0);
-    }
+
+    tbody.innerHTML = closed.slice(0, 50).map(r => {
+        const pnlUsd    = parseFloat(r.pnl_usd ?? 0);
+        const pnlPct    = parseFloat(r.pnl_pct ?? 0);
+        const color     = pnlUsd > 0 ? 'var(--green)' : pnlUsd < 0 ? 'var(--red)' : 'var(--text2)';
+        const ts        = r.closed_at || r.timestamp || '';
+        const hora      = ts.length >= 16 ? ts.slice(11, 16) : '—';
+        const pnlPctStr = isNaN(pnlPct) ? '—' : (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(2) + '%';
+        const pnlUsdStr = isNaN(pnlUsd) ? '—' : (pnlUsd >= 0 ? '+' : '') + pnlUsd.toFixed(4);
+        const exitColors = { 'TRAIL': 'var(--green)', 'TP_PARTIAL': 'var(--cyan)', 'STOP': 'var(--red)', 'BREAKEVEN': 'var(--text2)' };
+        const exitColor  = exitColors[r.exit_reason] || 'var(--text2)';
+        const resultLabel = pnlUsd >= 0 ? 'WIN' : 'LOSS';
+        const resultColor = pnlUsd >= 0 ? 'var(--green)' : 'var(--red)';
+
+        return `<tr>
+            <td style="color:var(--text2)">${hora}</td>
+            <td style="color:${resultColor};font-weight:500">${resultLabel}</td>
+            <td>$${parseFloat(r.price || 0).toFixed(2)}</td>
+            <td style="color:${color}">${pnlPctStr}</td>
+            <td style="color:${color}">${pnlUsdStr}</td>
+            <td style="color:${exitColor};font-size:10px;font-weight:500">${r.exit_reason || '—'}</td>
+        </tr>`;
+    }).join('');
 }
 
 // ============================================================================
 // API — FETCH STATE
 // ============================================================================
+
+// ============================================================================
+// STATS — aceita snake_case E camelCase do servidor
+// ============================================================================
+
+function updateStats(stats) {
+    if (!stats) return;
+    const setEl = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+
+    const winRate  = stats.win_rate     ?? stats.winRate     ?? 0;
+    const wins     = stats.wins         ?? 0;
+    const losses   = stats.losses       ?? 0;
+    const total    = stats.total_trades ?? stats.totalTrades ?? 0;
+    const todayPnl = stats.today_pnl_usd ?? 0;
+    const monthPnl = stats.month_pnl_usd ?? 0;
+    const totalPnl = stats.total_pnl_usd ?? 0;
+
+    const winRateStr  = parseFloat(winRate).toFixed(1) + '%';
+    const todayStr    = (todayPnl >= 0 ? '+' : '') + parseFloat(todayPnl).toFixed(2);
+    const monthStr    = (monthPnl >= 0 ? '+' : '') + parseFloat(monthPnl).toFixed(2);
+    const totalPnlStr = (totalPnl >= 0 ? '+' : '') + parseFloat(totalPnl).toFixed(2);
+
+    // Atualização dos elementos baseados nos IDs do seu HTML
+    setEl('wins',         wins);
+    setEl('losses',       losses);
+    setEl('totalTrades',  total);
+    setEl('winRate',      winRateStr);
+    
+    // Mapeamento correto para os IDs do seu HTML
+    setEl('hToday',       todayStr);
+    setEl('hMonth',       monthStr);
+    setEl('hTotal',       totalPnlStr);
+
+    // Ajuste de cores para os elementos hToday e hMonth
+    const todayEl = document.getElementById('hToday');
+    if (todayEl) todayEl.style.color = todayPnl >= 0 ? 'var(--green)' : 'var(--red)';
+    
+    const monthEl = document.getElementById('hMonth');
+    if (monthEl) monthEl.style.color = monthPnl >= 0 ? 'var(--green)' : 'var(--red)';
+    
+    // Ajuste de cor para o Total, caso queira que ele também mude de cor
+    const totalEl = document.getElementById('hTotal');
+    if (totalEl) totalEl.style.color = totalPnl >= 0 ? 'var(--green)' : 'var(--red)';
+
+    const wrBar = document.getElementById('wrBar');
+    if (wrBar) wrBar.style.width = Math.min(parseFloat(winRate), 100) + '%';
+
+    setEl('winRateVal',     winRateStr);
+    setEl('winsVal',        wins);
+    setEl('lossesVal',      losses);
+    setEl('totalTradesVal', total);
+}
+
 async function fetchState() {
     try {
-        const [stateRes, histRes] = await Promise.all([
+        const [stateRes, histRes, statsRes] = await Promise.all([
             fetch(`${API}/api/state`),
             fetch(`${API}/api/history`),
+            fetch(`${API}/api/stats`),
         ]);
         const state   = await stateRes.json();
         const histArr = await histRes.json();
+        const stats   = await statsRes.json();
+        window._lastStats = stats;
         window._lastState   = state;
         window._lastHistory = Array.isArray(histArr) ? histArr : [];
         updateUI(state);
+        updateStats(stats);
         updateHistory(window._lastHistory);
         const histTab = document.getElementById('tab-history');
         if (histTab && histTab.classList.contains('active-content')) buildPnlChart(window._lastHistory);
@@ -802,8 +876,10 @@ async function saveConfig() {
         risk_per_trade:      parseFloat(g('s_risk')?.value)      / 100,
     };
     try {
+        const csrf = document.getElementById('csrf_token')?.value || '';
         const res  = await fetch(`${API}/api/config`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
             body: JSON.stringify(cfg),
         });
         const data = await res.json();
@@ -853,6 +929,53 @@ async function loadConfig() {
 // outro para tudo mais) e window.onload = loadBotStatus sobrepondo o boot.
 // Tudo unificado em um único listener.
 // ============================================================================
+
+// ============================================================================
+// BOT STATUS — Liga/desliga o bot do usuário logado
+// ============================================================================
+async function loadBotStatus() {
+    try {
+        const res  = await fetch('/get_bot_status');
+        const data = await res.json();
+        _applyBotStatus(data.bot_enabled);
+    } catch(e) {
+        console.warn('Erro ao carregar status do bot:', e);
+    }
+}
+
+async function toggleBot() {
+    const btn = document.getElementById('btn-bot-toggle');
+    const isEnabled = btn?.dataset.enabled === '1';
+    const newStatus = isEnabled ? 0 : 1;
+
+    const csrf = document.getElementById('csrf_token')?.value || '';
+    try {
+        const res  = await fetch('/toggle_bot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
+            body: JSON.stringify({ status: newStatus }),
+        });
+        const data = await res.json();
+        if (data.bot_enabled !== undefined) {
+            _applyBotStatus(data.bot_enabled);
+        }
+    } catch(e) {
+        console.warn('Erro ao alternar bot:', e);
+    }
+}
+
+function _applyBotStatus(enabled) {
+    const btn = document.getElementById('btn-bot-toggle');
+    const isOn = Boolean(enabled);
+
+    if (btn) {
+        btn.dataset.enabled = isOn ? '1' : '0';
+        btn.textContent     = isOn ? '🟥 PARAR BOT' : '⬛ INICIAR BOT';
+        btn.classList.toggle('on',  isOn);
+        btn.classList.toggle('off', !isOn);
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     console.log("Sistema carregando...");
 
@@ -868,12 +991,35 @@ document.addEventListener('DOMContentLoaded', () => {
             document.querySelectorAll('.tab-content').forEach(content => {
                 content.style.display = content.id === targetId ? 'block' : 'none';
             });
+            // Desenha o gráfico PnL ao abrir a aba histórico
+            if (targetId === 'tab-history' && window._lastHistory) {
+                buildPnlChart(window._lastHistory);
+            }
         });
     }
 
     // API SETTINGS
     document.getElementById('btnSalvarApi')?.addEventListener('click', saveAPICredentials);
     document.getElementById('btnTestarApi')?.addEventListener('click', testConnection);
+
+    // Sliders — atualiza label ao mover
+    [
+        { slider: 's_stop',      key: 'stop'      },
+        { slider: 's_trail_min', key: 'trail_min' },
+        { slider: 's_trail_off', key: 'trail_off' },
+        { slider: 's_tp_pct',    key: 'tp_pct'    },
+        { slider: 's_tp_qty',    key: 'tp_qty'    },
+        { slider: 's_risk',      key: 'risk'      },
+    ].forEach(({ slider, key }) => {
+        const el = document.getElementById(slider);
+        if (el) el.addEventListener('input', () => syncSlider(key, el.value));
+    });
+
+    // Botão salvar config
+    document.getElementById('btnSaveConfig')?.addEventListener('click', saveConfig);
+
+    // Bot toggle
+    document.getElementById('btn-bot-toggle')?.addEventListener('click', toggleBot);
 
 window.showFeedback = function(titulo, mensagem, cor) {
     const modal = document.getElementById('feedbackModal');
@@ -891,6 +1037,53 @@ window.showFeedback = function(titulo, mensagem, cor) {
 };
 
 // Vincula os botões do modal apenas uma vez
+
+// ============================================================================
+// BOT STATUS — Liga/desliga o bot do usuário logado
+// ============================================================================
+async function loadBotStatus() {
+    try {
+        const res  = await fetch('/get_bot_status');
+        const data = await res.json();
+        _applyBotStatus(data.bot_enabled);
+    } catch(e) {
+        console.warn('Erro ao carregar status do bot:', e);
+    }
+}
+
+async function toggleBot() {
+    const btn = document.getElementById('btn-bot-toggle');
+    const isEnabled = btn?.dataset.enabled === '1';
+    const newStatus = isEnabled ? 0 : 1;
+
+    const csrf = document.getElementById('csrf_token')?.value || '';
+    try {
+        const res  = await fetch('/toggle_bot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
+            body: JSON.stringify({ status: newStatus }),
+        });
+        const data = await res.json();
+        if (data.bot_enabled !== undefined) {
+            _applyBotStatus(data.bot_enabled);
+        }
+    } catch(e) {
+        console.warn('Erro ao alternar bot:', e);
+    }
+}
+
+function _applyBotStatus(enabled) {
+    const btn = document.getElementById('btn-bot-toggle');
+    const isOn = Boolean(enabled);
+
+    if (btn) {
+        btn.dataset.enabled = isOn ? '1' : '0';
+        btn.textContent     = isOn ? '🟥 PARAR BOT' : '⬛ INICIAR BOT';
+        btn.classList.toggle('on',  isOn);
+        btn.classList.toggle('off', !isOn);
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     const btnFechar = document.getElementById('btnFecharFeedback');
     const btnConfirmar = document.getElementById('btnConfirmarLogout');
@@ -994,7 +1187,11 @@ document.getElementById('logoutBtn')?.addEventListener('click', () => {
 
 
 
-    // ATENÇÃO: adicione id="btnCancelarModal" no botão de fechar do modal no HTML
+    // Botão cancelar do modal 2FA
+    document.getElementById('btnCancelarModal')?.addEventListener('click', () => {
+        document.getElementById('modal2fa').style.display = 'none';
+        document.getElementById('confirmCode2fa').value = '';
+    });
 
     // 6. DEMAIS FUNÇÕES DO DASHBOARD (Mantenha o que você tinha)
     setTimeout(initChart, 300);

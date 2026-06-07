@@ -40,22 +40,19 @@ updateClock();
 const BOOT_LINES = [
     { text: '> AMTECHBOT v6.4 ETH — BOOT SEQUENCE INITIATED', cls: 'boot-hi', delay: 100 },
     { text: '> Loading kernel modules...', cls: '', delay: 333 },
-    { text: '  [OK] market_feed.core', cls: 'boot-ok', delay: 444 },
     { text: '  [OK] coinex_api.connector', cls: 'boot-ok', delay: 555 },
     { text: '  [OK] strategy.engine v3.1', cls: 'boot-ok', delay: 666 },
     { text: '  [OK] risk.manager', cls: 'boot-ok', delay: 777 },
-    { text: '  [OK] orderbook.stream ETHUSDT', cls: 'boot-ok', delay: 888 },
-    { text: '  [OK] websocket.feed connected', cls: 'boot-ok', delay: 999 },
-    { text: '> Running diagnostics...', cls: '', delay: 1111 },
-    { text: '  [OK] latency: 12ms', cls: 'boot-ok', delay: 1222 },
-    { text: '  [OK] balance feed: nominal', cls: 'boot-ok', delay: 1333 },
-    { text: '  [OK] all systems nominal', cls: 'boot-ok', delay: 1444 },
-    { text: '> AUTHENTICATION SUCCESS ■', cls: 'boot-hi', delay: 1555 },
+    { text: '> Running diagnostics...', cls: '', delay: 888 },
+    { text: '  [OK] latency: 12ms', cls: 'boot-ok', delay: 999 },
+    { text: '  [OK] balance feed: nominal', cls: 'boot-ok', delay: 1000 },
+    { text: '  [OK] all systems nominal', cls: 'boot-ok', delay: 1111 },
+    { text: '> AUTHENTICATION SUCCESS ■', cls: 'boot-hi', delay: 1222 },
 ];
 
 // ════════════════════════════════════════════════════════════════════
 // HELPER: lê o CSRF token do DOM
-// ════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════
 function getCsrfToken() {
     const el = document.getElementById('csrf_token');
     return el ? el.value : '';
