@@ -1,0 +1,533 @@
+"""
+admin_routes.py — Painel Administrativo v2
+TRADER_BOT/app/dashboard/admin_routes.py
+
+Novas funcionalidades integradas dos scripts utilitários:
+  • Controle do Bot (start/stop via run.py / stop.py)
+  • Limpeza de credenciais de usuário (limpa.py)
+  • Trigger de backup manual (backup_bot.bat / backup_bot.sh)
+  • Log viewer em tempo real
+  • Estatísticas do sistema
+
+Registre no dashboard_server.py:
+    from app.dashboard.admin_routes import admin_bp, register_error_handlers
+    from flask_wtf.csrf import CSRFProtect
+    CSRFProtect(app)
+    app.register_blueprint(admin_bp)
+    register_error_handlers(app)
+"""
+
+import os
+import sys
+import subprocess
+import threading
+import logging
+import psutil
+from datetime import datetime, timezone
+from functools import wraps
+from pathlib import Path
+
+from flask import (
+    Blueprint, render_template, redirect, url_for,
+    flash, request, abort, jsonify, Response, stream_with_context
+)
+from flask_login import login_required, current_user
+from flask_wtf import FlaskForm
+from wtforms import StringField, PasswordField, BooleanField, SubmitField
+from wtforms.validators import DataRequired, Length, ValidationError
+
+log = logging.getLogger(__name__)
+
+# ── Caminhos do projeto ───────────────────────────────────────
+_HERE        = Path(__file__).resolve().parent          # app/dashboard/
+_APP_DIR     = _HERE.parent                             # app/
+_ROOT        = _APP_DIR.parent                          # TRADER_BOT/
+_BOT_FILE    = _ROOT / "app" / "bot" / "bot_v6.py"
+_DASH_FILE   = _HERE / "dashboard_server.py"
+_LOG_FILE    = _ROOT / "logs" / "dashboard.log"
+_BACKUP_BAT  = _ROOT / "backup_bot.bat"
+_BACKUP_SH   = _ROOT / "backup_bot.sh"
+_DB_DIR      = _ROOT / "app" / "database"
+
+# Estado global dos processos (compartilhado entre threads)
+_bot_process: subprocess.Popen | None = None
+_bot_lock = threading.Lock()
+
+# Blueprint
+admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
+
+def _get_db():
+    """Pega o db da extensão registrada no app atual — evita instância duplicada."""
+    from flask import current_app
+    from flask_sqlalchemy import SQLAlchemy
+    # Pega o db que foi registrado no app via init_app
+    for ext in current_app.extensions.values():
+        if isinstance(ext, SQLAlchemy):
+            return ext
+    raise RuntimeError("SQLAlchemy não encontrado nas extensões do app.")
+
+def _get_user_model():
+    from app.dashboard.dashboard_server import User
+    return User
+# ══════════════════════════════════════════════════════════════
+# DECORATOR @admin_required
+# ══════════════════════════════════════════════════════════════
+def admin_required(f):
+    @wraps(f)
+    @login_required
+    def decorated(*args, **kwargs):
+        if not current_user.is_admin:
+            log.warning("[admin] acesso negado | user=%s ip=%s rota=%s",
+                        current_user.username, request.remote_addr, request.path)
+            if request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest":
+                return jsonify({"error": "Acesso restrito a administradores."}), 403
+            abort(403)
+        return f(*args, **kwargs)
+    return decorated
+
+
+# ══════════════════════════════════════════════════════════════
+# FORMULÁRIOS WTF
+# ══════════════════════════════════════════════════════════════
+class CreateUserForm(FlaskForm):
+    username = StringField("Username",
+        validators=[DataRequired(), Length(min=3, max=50)],
+        render_kw={"placeholder": "mínimo 3 caracteres"})
+    password = PasswordField("Senha",
+        validators=[DataRequired(), Length(min=6, max=128)],
+        render_kw={"placeholder": "mínimo 6 caracteres"})
+    is_admin = BooleanField("Conceder privilégios de administrador")
+    submit   = SubmitField("Criar Usuário")
+
+    def validate_username(self, field):
+        db = _get_db()
+        User = _get_user_model()
+        if db.session.execute(db.select(User).filter_by(username=field.data.strip())).scalar_one_or_none():
+            raise ValidationError(f"Username '{field.data}' já está em uso.")
+
+
+class CsrfForm(FlaskForm):
+    """Formulário vazio — apenas gera o token CSRF para ações POST."""
+    submit = SubmitField("Confirmar")
+
+
+# ══════════════════════════════════════════════════════════════
+# HELPERS — estado do bot e do sistema
+# ══════════════════════════════════════════════════════════════
+def _python_exec() -> str:
+    """Detecta o Python do venv ou usa o atual."""
+    venv_win = _ROOT / "venv" / "Scripts" / "python.exe"
+    venv_nix = _ROOT / "venv" / "bin" / "python"
+    for p in (venv_win, venv_nix):
+        if p.exists():
+            return str(p)
+    return sys.executable
+
+
+def _bot_running() -> bool:
+    """Verifica se o processo do bot ainda está ativo."""
+    global _bot_process
+    with _bot_lock:
+        if _bot_process is None:
+            return False
+        return _bot_process.poll() is None
+
+
+def _bot_pid() -> int | None:
+    with _bot_lock:
+        if _bot_process and _bot_process.poll() is None:
+            return _bot_process.pid
+    return None
+
+
+def _system_stats() -> dict:
+    """CPU, RAM e disco para exibição no painel."""
+    try:
+        disk = psutil.disk_usage(str(_ROOT))
+        return {
+            "cpu_pct":    psutil.cpu_percent(interval=0.2),
+            "ram_pct":    psutil.virtual_memory().percent,
+            "ram_used_gb": round(psutil.virtual_memory().used / 1e9, 1),
+            "disk_pct":   round(disk.used / disk.total * 100, 1),
+            "disk_free_gb": round(disk.free / 1e9, 1),
+        }
+    except Exception:
+        return {"cpu_pct": 0, "ram_pct": 0, "ram_used_gb": 0,
+                "disk_pct": 0, "disk_free_gb": 0}
+
+
+def _db_size_kb() -> float:
+    db_file = _DB_DIR / "trading_bot.db"
+    if db_file.exists():
+        return round(db_file.stat().st_size / 1024, 1)
+    return 0.0
+
+
+def _last_log_lines(n: int = 60) -> list[str]:
+    """Retorna as últimas N linhas do bot.log."""
+    if not _LOG_FILE.exists():
+        return ["(arquivo de log não encontrado)"]
+    try:
+        with open(_LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            return f.readlines()[-n:]
+    except Exception as e:
+        return [f"(erro ao ler log: {e})"]
+
+
+# ══════════════════════════════════════════════════════════════
+# ROTA PRINCIPAL — GET /admin
+# ══════════════════════════════════════════════════════════════
+@admin_bp.route("/", methods=["GET"])
+@admin_required
+def admin_panel():
+    db = _get_db()
+    User = _get_user_model()
+    users       = db.session.execute(db.select(User).order_by(User.created_at.asc())).scalars().all()
+    create_form = CreateUserForm()
+    csrf_form   = CsrfForm()
+
+    return render_template(
+        "admin.html",
+        users        = users,
+        create_form  = create_form,
+        csrf_form    = csrf_form,
+        current_user = current_user,
+        bot_running  = _bot_running(),
+        bot_pid      = _bot_pid(),
+        sys_stats    = _system_stats(),
+        db_size_kb   = _db_size_kb(),
+        log_lines    = _last_log_lines(60),
+        bot_file_ok  = _BOT_FILE.exists(),
+    )
+
+
+# ══════════════════════════════════════════════════════════════
+# USUÁRIOS — criar, deletar, promover, limpar credenciais
+# ══════════════════════════════════════════════════════════════
+@admin_bp.route("/create-user", methods=["POST"])
+@admin_required
+def create_user():
+    db = _get_db()
+    User = _get_user_model()
+    form = CreateUserForm()
+    if not form.validate_on_submit():
+        errors = "; ".join(f"{k}: {', '.join(v)}" for k, v in form.errors.items())
+        flash(f"Erro de validação: {errors}", "danger")
+        return redirect(url_for("admin.admin_panel"))
+
+    user = User(username=form.username.data.strip(), is_admin=form.is_admin.data)
+    user.set_password(form.password.data)
+    db.session.add(user)
+    db.session.commit()
+    log.info("[admin] usuário criado: %s (admin=%s) por %s",
+             user.username, user.is_admin, current_user.username)
+    flash(f"Usuário '{user.username}' criado com sucesso.", "success")
+    return redirect(url_for("admin.admin_panel"))
+
+
+@admin_bp.route("/delete-user/<int:user_id>", methods=["POST"])
+@admin_required
+def delete_user(user_id: int):
+    db = _get_db()
+    User = _get_user_model()
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        flash("Token CSRF inválido.", "danger")
+        return redirect(url_for("admin.admin_panel"))
+    if user_id == current_user.id:
+        flash("Você não pode excluir sua própria conta.", "warning")
+        return redirect(url_for("admin.admin_panel"))
+    target = db.session.get(User, user_id)
+    if not target: abort(404)
+    if target.is_admin and db.session.execute(db.select(db.func.count()).where(User.is_admin == True)).scalar() <= 1:
+        flash("Não é possível excluir o único administrador.", "danger")
+        return redirect(url_for("admin.admin_panel"))
+    name = target.username
+    db.session.delete(target)
+    db.session.commit()
+    log.info("[admin] usuário excluído: %s por %s", name, current_user.username)
+    flash(f"Usuário '{name}' excluído.", "success")
+    return redirect(url_for("admin.admin_panel"))
+
+
+@admin_bp.route("/toggle-admin/<int:user_id>", methods=["POST"])
+@admin_required
+def toggle_admin(user_id: int):
+    db = _get_db()
+    User = _get_user_model()
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        flash("Token CSRF inválido.", "danger")
+        return redirect(url_for("admin.admin_panel"))
+    if user_id == current_user.id:
+        flash("Você não pode alterar seu próprio nível.", "warning")
+        return redirect(url_for("admin.admin_panel"))
+    target = db.session.get(User, user_id)
+    if not target: abort(404)
+    if target.is_admin and db.session.execute(db.select(db.func.count()).where(User.is_admin == True)).scalar() <= 1:
+        flash("Não é possível rebaixar o único administrador.", "danger")
+        return redirect(url_for("admin.admin_panel"))
+    target.is_admin = not target.is_admin
+    db.session.commit()
+    acao = "promovido a admin" if target.is_admin else "rebaixado a usuário"
+    flash(f"'{target.username}' {acao}.", "success")
+    return redirect(url_for("admin.admin_panel"))
+
+
+@admin_bp.route("/clear-credentials/<int:user_id>", methods=["POST"])
+@admin_required
+def clear_credentials(user_id: int):
+    """
+    Equivalente ao limpa.py — remove api_key e secret_key de um usuário.
+    Útil quando as chaves da exchange foram revogadas ou comprometidas.
+    """
+    db = _get_db()
+    User = _get_user_model()
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        return jsonify({"ok": False, "error": "CSRF inválido"}), 400
+    target = db.session.get(User, user_id)
+    if not target: abort(404)
+    target.api_key    = None
+    target.secret_key = None
+    db.session.commit()
+    log.info("[admin] credenciais removidas de '%s' por %s",
+             target.username, current_user.username)
+    flash(f"Credenciais de '{target.username}' removidas com segurança.", "success")
+    return redirect(url_for("admin.admin_panel"))
+
+
+@admin_bp.route("/reset-2fa/<int:user_id>", methods=["POST"])
+@admin_required
+def reset_2fa(user_id: int):
+    """Remove o segredo TOTP de um usuário, desativando o 2FA."""
+    db = _get_db()
+    User = _get_user_model()
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        return jsonify({"ok": False, "error": "CSRF inválido"}), 400
+    target = db.session.get(User, user_id)
+    if not target: abort(404)
+    target.totp_secret = None
+    db.session.commit()
+    log.info("[admin] 2FA removido de '%s' por %s", target.username, current_user.username)
+    flash(f"2FA de \'{target.username}\' removido com sucesso.", "success")
+    return redirect(url_for("admin.admin_panel"))
+
+
+# ══════════════════════════════════════════════════════════════
+# CONTROLE DO BOT — start / stop (VERSÃO PROTEGIDA)
+# ══════════════════════════════════════════════════════════════
+@admin_bp.route("/bot/start", methods=["POST"])
+@admin_required
+def bot_start():
+    """Inicia o bot somente se houver credenciais configuradas no banco."""
+    global _bot_process
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        return jsonify({"ok": False, "error": "CSRF inválido"}), 400
+
+    if _bot_running():
+        return jsonify({"ok": False, "error": "Bot já está rodando.", "pid": _bot_pid()})
+
+    # --- VALIDAÇÃO DE SEGURANÇA E CREDENCIAIS ---
+    db = _get_db()
+    User = _get_user_model()
+    user = db.session.execute(db.select(User).filter_by(username=current_user.username)).scalar_one_or_none()
+    
+    if not user or not user.api_key or not user.secret_key:
+        log.warning("[admin] tentativa de start sem credenciais: %s", current_user.username)
+        return jsonify({
+            "ok": False, 
+            "error": "⚠️ Chaves de API não configuradas. Acesse a aba de Configurações para cadastrar suas chaves antes de iniciar."
+        }), 400
+    # -------------------------------------------
+
+    if not _BOT_FILE.exists():
+        return jsonify({"ok": False, "error": f"Arquivo não encontrado: {_BOT_FILE}"})
+
+    try:
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(_ROOT)
+        with _bot_lock:
+            _bot_process = subprocess.Popen(
+                [_python_exec(), str(_BOT_FILE)],
+                cwd=str(_ROOT),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        pid = _bot_process.pid
+        log.info("[admin] bot INICIADO | pid=%d por %s", pid, current_user.username)
+        return jsonify({"ok": True, "pid": pid, "message": f"Bot iniciado (PID {pid})"})
+    except Exception as e:
+        log.error("[admin] falha ao iniciar bot: %s", e)
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@admin_bp.route("/bot/stop", methods=["POST"])
+@admin_required
+def bot_stop():
+    """
+    Equivalente ao stop.py — encerra o bot de forma segura.
+    Tenta SIGTERM primeiro; se não responder em 5s, usa SIGKILL.
+    """
+    global _bot_process
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        return jsonify({"ok": False, "error": "CSRF inválido"}), 400
+
+    if not _bot_running():
+        return jsonify({"ok": False, "error": "Bot não está rodando."})
+
+    try:
+        with _bot_lock:
+            pid = _bot_process.pid
+            _bot_process.terminate()          # SIGTERM — encerramento limpo
+            try:
+                _bot_process.wait(timeout=5)  # aguarda até 5s
+            except subprocess.TimeoutExpired:
+                _bot_process.kill()           # SIGKILL se não responder
+                _bot_process.wait()
+            _bot_process = None
+
+        log.info("[admin] bot PARADO | pid=%d por %s", pid, current_user.username)
+        return jsonify({"ok": True, "message": f"Bot encerrado (PID {pid})"})
+    except Exception as e:
+        log.error("[admin] falha ao parar bot: %s", e)
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@admin_bp.route("/bot/status", methods=["GET"])
+@admin_required
+def bot_status():
+    """Polling endpoint — retorna estado atual do bot e stats do sistema."""
+    running = _bot_running()
+    stats   = _system_stats()
+    return jsonify({
+        "running":   running,
+        "pid":       _bot_pid() if running else None,
+        "cpu_pct":   stats["cpu_pct"],
+        "ram_pct":   stats["ram_pct"],
+        "disk_pct":  stats["disk_pct"],
+        "db_size_kb": _db_size_kb(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+
+
+# ══════════════════════════════════════════════════════════════
+# LOG VIEWER — streaming do bot.log
+# ══════════════════════════════════════════════════════════════
+@admin_bp.route("/logs")
+@admin_required
+def view_logs():
+    """Retorna as últimas 200 linhas do bot.log como JSON."""
+    lines = _last_log_lines(200)
+    return jsonify({"lines": lines, "file": str(_LOG_FILE)})
+
+
+@admin_bp.route("/logs/stream")
+@admin_required
+def stream_logs():
+    """
+    Server-Sent Events — envia novas linhas do log em tempo real.
+    O frontend recebe eventos sem precisar fazer polling.
+    """
+    def generate():
+        if not _LOG_FILE.exists():
+            yield "data: (log não encontrado)\n\n"
+            return
+        with open(_LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            f.seek(0, 2)          # vai para o fim do arquivo
+            while True:
+                line = f.readline()
+                if line:
+                    # Escapa para SSE
+                    yield f"data: {line.rstrip()}\n\n"
+                else:
+                    import time
+                    time.sleep(0.5)
+
+    return Response(
+        stream_with_context(generate()),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        }
+    )
+
+
+# ══════════════════════════════════════════════════════════════
+# BACKUP MANUAL
+# ══════════════════════════════════════════════════════════════
+@admin_bp.route("/backup", methods=["POST"])
+@admin_required
+def run_backup():
+    """
+    Equivalente ao backup_bot.bat — executa o script de backup.
+    No Windows usa o .bat; no Linux/Mac usa um .sh equivalente.
+    Retorna output do processo para exibir no painel.
+    """
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        return jsonify({"ok": False, "error": "CSRF inválido"}), 400
+
+    if os.name == "nt" and _BACKUP_BAT.exists():
+        cmd = [str(_BACKUP_BAT)]
+        shell = True
+    elif _BACKUP_SH.exists():
+        cmd = ["bash", str(_BACKUP_SH)]
+        shell = False
+    else:
+        # Fallback Python puro: copia database/ e app/ para backups/
+        return _python_backup()
+
+    try:
+        result = subprocess.run(
+            cmd, shell=(os.name == "nt"), capture_output=True,
+            text=True, timeout=60, cwd=str(_ROOT)
+        )
+        output = result.stdout + result.stderr
+        ok     = result.returncode == 0
+        log.info("[admin] backup %s por %s", "OK" if ok else "FALHOU",
+                 current_user.username)
+        return jsonify({"ok": ok, "output": output})
+    except subprocess.TimeoutExpired:
+        return jsonify({"ok": False, "error": "Backup excedeu o tempo limite (60s)."})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
+def _python_backup() -> Response:
+    """Backup Python puro quando nenhum script externo existe."""
+    import shutil
+    ts    = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest  = _ROOT / "backups" / f"backup_{ts}"
+    lines = []
+    try:
+        for folder in ("app", "static", "database"):
+            src = _ROOT / folder
+            if src.exists():
+                shutil.copytree(str(src), str(dest / folder))
+                lines.append(f"✅ {folder}/ copiado")
+        for fname in (".env", "run.py", "requirements_dashboard.txt", ".secret_key"):
+            src = _ROOT / fname
+            if src.exists():
+                dest.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(src), str(dest / fname))
+                lines.append(f"✅ {fname} copiado")
+        log.info("[admin] backup Python criado em %s por %s", dest, current_user.username)
+        return jsonify({"ok": True, "output": "\n".join(lines),
+                        "dest": str(dest)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
+# ══════════════════════════════════════════════════════════════
+# HANDLER DE ERROS
+# ══════════════════════════════════════════════════════════════
+def register_error_handlers(app):
+    @app.errorhandler(403)
+    def forbidden(e):
+        return render_template("403.html"), 403

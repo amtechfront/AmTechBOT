@@ -3,14 +3,62 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AmtechBot ETH — ACCESS</title>
+    <title>AmtechBot</title>
     <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Exo+2:wght@300;400;600;700;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/login.css') }}">
+
+    <style>
+/* Modal styles */
+.modal {
+  display: none;
+  position: fixed;
+  z-index: 1000;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background-color: rgba(0,0,0,0.4);
+}
+.modal-content {
+  background-color: rgba(8,15,30,0.95);
+  margin: 15% auto;
+  padding: 20px;
+  border: 1px solid var(--border-hot);
+  width: 80%;
+  max-width: 400px;
+  border-radius: 4px;
+  color: var(--text1);
+  position: relative;
+}
+.modal-content h2 {
+  color: var(--purple-bright);
+  text-align: center;
+  margin-top: 0;
+}
+.modal-content ul {
+  text-align: left;
+  padding-left: 20px;
+}
+.close {
+  color: var(--text2);
+  float: right;
+  font-size: 28px;
+  font-weight: bold;
+}
+.close:hover,
+.close:focus {
+  color: var(--cyan);
+  text-decoration: none;
+  cursor: pointer;
+}
+</style>
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='img/favicon.ico') }}?v=2">
 </head>
 <body>
 
     <!-- ✅ CSRF token movido para dentro do body -->
-    <input type="hidden" id="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="csrf_token" id="csrf_token" value="{{ csrf_token() }}">
 
     <div class="circuit-board"></div>
     <div class="atmosphere"></div>
@@ -85,8 +133,17 @@
         </div>
 
         <div id="registerCard" style="display: none;"></div>
+    </div>    <!-- Info Modal -->
+    <div id="infoModal" class="modal">
+      <div class="modal-content">
+        <span class="close">&times;</span>
+        <h2 id="modalTitle">Modal Title</h2>
+        <div id="modalMessage"></div>
+      </div>
     </div>
+</div>
 
     <script src="{{ url_for('static', filename='js/login.js') }}"></script>
+
 </body>
 </html>

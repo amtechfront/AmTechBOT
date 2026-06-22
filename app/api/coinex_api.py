@@ -182,19 +182,26 @@ def place_market_order(
     # SELL a mercado: CoinEx v2 exige 'amount' (quantidade base a vender)
     if side == "buy":
         body = OrderedDict([
-            ("market",       market),
-            ("market_type",  "SPOT"),
-            ("side",         side),
-            ("type",         "market"),
-            ("market_amount", f"{float(amount):.6f}"),  # USDT
+            ("market", market),
+            ("market_type", "SPOT"),
+            ("side", "buy"),
+            ("type", "market"),
+            ("market_amount", str(round(float(amount), 2))),  # ← USDT que você quer gastar
+            ("ccy", "USDT"),  # ← Você paga em USDT
         ])
     else:
+        # CORRIGIDO: 'amount' já é em moeda base (ETH) por padrão para SELL.
+        # O campo 'ccy' redefine em que moeda 'amount' está expresso — com
+        # ccy="USDT", a API interpretou amount=0.0244 como "0.0244 USDT",
+        # não "0.0244 ETH", disparando code=3127 "amount too small".
+        # Sem 'ccy', 'amount' é tratado como a moeda base do par (ETH),
+        # que é exatamente o comportamento desejado para a venda.
         body = OrderedDict([
-            ("market",      market),
+            ("market", market),
             ("market_type", "SPOT"),
-            ("side",        side),
-            ("type",        "market"),
-            ("amount",      f"{float(amount):.6f}"),    # quantidade base (ETH)
+            ("side", "sell"),
+            ("type", "market"),
+            ("amount", str(round(float(amount), 6))),  # ← ETH que você quer vender
         ])
 
     headers  = _get_headers(api_key, api_secret, "POST", path, body=body)
@@ -205,10 +212,13 @@ def place_market_order(
         resp.raise_for_status()
         data = resp.json()
         if data.get("code") != 0:
-            logger.error(f"place_market_order {market} {side}: {data}")
+            logger.error(
+                f"place_market_order {market} {side} ERRO: code={data.get('code')} "
+                f"msg={data.get('message', '')} | body={body_str}"
+            )
         return data
     except Exception as e:
-        logger.error(f"place_market_order {market} {side}: {e}")
+        logger.error(f"place_market_order {market} {side}: {e} | body={body_str}")
         return None
 
 

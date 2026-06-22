@@ -83,7 +83,6 @@ def _get_conn():
     finally:
         conn.close()
 
-
 # ══════════════════════════════════════════════════════════════
 # SCHEMA v4.1
 # ══════════════════════════════════════════════════════════════
@@ -105,8 +104,19 @@ def init_db() -> None:
         ema50            REAL    NOT NULL DEFAULT 0.0,
         ema200           REAL    NOT NULL DEFAULT 0.0,
         atr_pct          REAL    NOT NULL DEFAULT 0.0,
+        adx              REAL    NOT NULL DEFAULT 0.0,
         macd_hist        REAL    NOT NULL DEFAULT 0.0,
         vol_ratio        REAL    NOT NULL DEFAULT 1.0,
+        bb_upper         REAL    NOT NULL DEFAULT 0.0,
+        candle_open      REAL    NOT NULL DEFAULT 0.0,
+        candle_close     REAL    NOT NULL DEFAULT 0.0,
+        h1_ema50         REAL    NOT NULL DEFAULT 0.0,
+        h1_ema200        REAL    NOT NULL DEFAULT 0.0,
+        h1_rsi           REAL    NOT NULL DEFAULT 50.0,
+        h1_slope         REAL    NOT NULL DEFAULT 0.0,
+        m15_ema20        REAL    NOT NULL DEFAULT 0.0,
+        m15_ema50        REAL    NOT NULL DEFAULT 0.0,
+        m15_slope        REAL    NOT NULL DEFAULT 0.0,
         score            INTEGER NOT NULL DEFAULT 0,
         indicators_valid INTEGER NOT NULL DEFAULT 1,
         pnl_pct          REAL,
@@ -149,8 +159,8 @@ def init_db() -> None:
         secret_key           TEXT,
         is_admin             INTEGER NOT NULL DEFAULT 0,
         is_active            INTEGER NOT NULL DEFAULT 1,
-        stop_loss            REAL    NOT NULL DEFAULT 0.015,
-        min_profit_to_trail  REAL    NOT NULL DEFAULT 0.015,
+        stop_loss            REAL    NOT NULL DEFAULT 0.013,
+        min_profit_to_trail  REAL    NOT NULL DEFAULT 0.016,
         trailing_stop        REAL    NOT NULL DEFAULT 0.008,
         tp_partial_pct       REAL    NOT NULL DEFAULT 0.025,
         tp_partial_qty       REAL    NOT NULL DEFAULT 0.50,
@@ -168,12 +178,33 @@ def init_db() -> None:
     # Banco existente (v4 → v4.1): adiciona novas colunas automaticamente
     _safe_alter("users",     "bot_enabled INTEGER NOT NULL DEFAULT 0")
     _safe_alter("users",     "is_active INTEGER NOT NULL DEFAULT 1")
+    _safe_alter("users",     "stop_loss REAL NOT NULL DEFAULT 0.013")
+    _safe_alter("users",     "min_profit_to_trail REAL NOT NULL DEFAULT 0.016")
     _safe_alter("trades",    "user_id INTEGER")
+    _safe_alter("trades",    "adx REAL NOT NULL DEFAULT 0.0")          # registra ADX no momento do trade
+    _safe_alter("trades",    "bb_upper REAL NOT NULL DEFAULT 0.0")     # banda superior — auditoria do critério PUMP
+    _safe_alter("trades",    "candle_open REAL NOT NULL DEFAULT 0.0")  # candle do momento da decisão
+    _safe_alter("trades",    "candle_close REAL NOT NULL DEFAULT 0.0")
+    _safe_alter("trades",    "h1_ema50 REAL NOT NULL DEFAULT 0.0")     # MTF — auditoria do filtro de 1h
+    _safe_alter("trades",    "h1_ema200 REAL NOT NULL DEFAULT 0.0")
+    _safe_alter("trades",    "h1_rsi REAL NOT NULL DEFAULT 50.0")
+    _safe_alter("trades",    "h1_slope REAL NOT NULL DEFAULT 0.0")
+    _safe_alter("trades",    "m15_ema20 REAL NOT NULL DEFAULT 0.0")    # MTF — auditoria do filtro de 15min
+    _safe_alter("trades",    "m15_ema50 REAL NOT NULL DEFAULT 0.0")
+    _safe_alter("trades",    "m15_slope REAL NOT NULL DEFAULT 0.0")
     _safe_alter("positions", "user_id INTEGER")
     _safe_alter("positions", "breakeven_active INTEGER NOT NULL DEFAULT 0")  # v6.5
     _safe_alter("positions", "dynamic_stop REAL NOT NULL DEFAULT 0.0")       # v6.5
+    # NOTA: opened_at não pode ser corrigida via _safe_alter — ALTER TABLE só
+    # adiciona colunas novas, não corrige o DEFAULT de uma coluna que já
+    # existe sem ele (caso real: bancos antigos têm opened_at NOT NULL sem
+    # default funcional). A correção definitiva está em save_position(),
+    # que agora sempre fornece opened_at explicitamente no INSERT.
 
-    log.info("DB v4.1 inicializado.")
+    
+    log.info("DB v4.0 inicializado.")
+
+    
 
 
 def _safe_alter(table: str, column_def: str) -> None:
@@ -241,16 +272,54 @@ def log_trade_db(
     sql = """
     INSERT INTO trades
         (user_id, timestamp, symbol, side, trade_ref, quantity, price, total, reason,
-         rsi, ema20, ema50, ema200, atr_pct, macd_hist, vol_ratio, score, indicators_valid)
+         rsi, ema20, ema50, ema200, atr_pct, adx, macd_hist, vol_ratio,
+         bb_upper, candle_open, candle_close,
+         h1_ema50, h1_ema200, h1_rsi, h1_slope, m15_ema20, m15_ema50, m15_slope,
+         score, indicators_valid)
     VALUES
         (:user_id, :timestamp, :symbol, :side, :trade_ref, :quantity, :price, :total, :reason,
-         :rsi, :ema20, :ema50, :ema200, :atr_pct, :macd_hist, :vol_ratio, :score, :indicators_valid)
+         :rsi, :ema20, :ema50, :ema200, :atr_pct, :adx, :macd_hist, :vol_ratio,
+         :bb_upper, :candle_open, :candle_close,
+         :h1_ema50, :h1_ema200, :h1_rsi, :h1_slope, :m15_ema20, :m15_ema50, :m15_slope,
+         :score, :indicators_valid)
     """
+    # Defaults para TODOS os campos — log_trade_db não deve depender do
+    # caller (normalmente clean_indicators) ter preenchido cada chave.
+    # Bug real: um dict de indicators incompleto ou vazio (ex: registro
+    # manual de recuperação) sempre falhava aqui com "missing binding
+    # parameter", porque só os campos MTF/adx tinham .get() com fallback.
+    _defaults = {
+        "rsi": 50.0, "ema20": 0.0, "ema50": 0.0, "ema200": 0.0,
+        "atr_pct": 0.0, "macd_hist": 0.0, "vol_ratio": 1.0, "score": 0,
+        "adx": 0.0, "bb_upper": 0.0, "open": 0.0, "close": 0.0,
+        "h1_ema50": 0.0, "h1_ema200": 0.0, "h1_rsi": 50.0, "h1_slope": 0.0,
+        "m15_ema20": 0.0, "m15_ema50": 0.0, "m15_slope": 0.0,
+    }
+    ind = {**_defaults, **(indicators or {})}
+
     params = {
         "user_id": user_id, "timestamp": ts, "symbol": symbol, "side": side,
         "trade_ref": trade_ref, "quantity": float(quantity), "price": float(price),
         "total": float(total), "reason": reason, "indicators_valid": int(indicators_valid),
-        **indicators,
+        "rsi":          float(ind["rsi"]),
+        "ema20":        float(ind["ema20"]),
+        "ema50":        float(ind["ema50"]),
+        "ema200":       float(ind["ema200"]),
+        "atr_pct":      float(ind["atr_pct"]),
+        "macd_hist":    float(ind["macd_hist"]),
+        "vol_ratio":    float(ind["vol_ratio"]),
+        "score":        int(ind["score"]),
+        "adx":          float(ind["adx"]),
+        "bb_upper":     float(ind["bb_upper"]),
+        "candle_open":  float(ind["open"]),
+        "candle_close": float(ind["close"]),
+        "h1_ema50":     float(ind["h1_ema50"]),
+        "h1_ema200":    float(ind["h1_ema200"]),
+        "h1_rsi":       float(ind["h1_rsi"]),
+        "h1_slope":     float(ind["h1_slope"]),
+        "m15_ema20":    float(ind["m15_ema20"]),
+        "m15_ema50":    float(ind["m15_ema50"]),
+        "m15_slope":    float(ind["m15_slope"]),
     }
     with _write_lock, _get_conn() as conn:
         row_id = conn.execute(sql, params).lastrowid
@@ -348,10 +417,12 @@ def get_last_trade_result(user_id: int, symbol: str) -> Optional[dict]:
         closed_at   : str ISO8601
     ou None se não houver histórico fechado para o símbolo.
     """
+    # NOTA: o bot registra apenas side='BUY' e atualiza exit_reason no mesmo
+    # registro via update_trade_result_db — nunca há registro SELL separado.
     sql = """
     SELECT exit_reason, pnl_pct, pnl_usd, closed_at
       FROM trades
-     WHERE user_id=? AND symbol=? AND side='SELL'
+     WHERE user_id=? AND symbol=?
        AND exit_reason IS NOT NULL AND result IS NOT NULL
      ORDER BY timestamp DESC
      LIMIT 1
@@ -387,11 +458,11 @@ def save_position(
     INSERT INTO positions
         (user_id, symbol, buy_price, quantity, max_price, mode,
          trailing_active, tp_partial_done, trade_ref,
-         breakeven_active, dynamic_stop, updated_at)
+         breakeven_active, dynamic_stop, opened_at, updated_at)
     VALUES
         (:user_id, :symbol, :buy_price, :quantity, :max_price, :mode,
          :trailing_active, :tp_partial_done, :trade_ref,
-         :breakeven_active, :dynamic_stop, :updated_at)
+         :breakeven_active, :dynamic_stop, :opened_at, :updated_at)
     ON CONFLICT(user_id, symbol) DO UPDATE SET
         buy_price=excluded.buy_price,
         quantity=excluded.quantity,
@@ -403,6 +474,9 @@ def save_position(
         breakeven_active=excluded.breakeven_active,
         dynamic_stop=excluded.dynamic_stop,
         updated_at=excluded.updated_at
+        -- opened_at NUNCA aparece no DO UPDATE SET acima — por isso, em
+        -- updates (posição já existente), o valor original é preservado
+        -- automaticamente. Só é gravado na criação (INSERT) da linha.
     """
     with _write_lock, _get_conn() as conn:
         conn.execute(sql, {
@@ -417,6 +491,10 @@ def save_position(
             "trade_ref":        trade_ref,
             "breakeven_active": int(breakeven_active),
             "dynamic_stop":     float(dynamic_stop),
+            # SEMPRE fornecido explicitamente — não depende do DEFAULT da
+            # coluna, que está ausente/quebrado em bancos antigos onde
+            # opened_at foi adicionada sem um default funcional.
+            "opened_at":        _now(),
             "updated_at":       _now(),
         })
 
@@ -499,22 +577,42 @@ def update_last_login(username: str) -> None:
 # ══════════════════════════════════════════════════════════════
 
 def get_api_credentials(user_id: int) -> Optional[dict]:
-    """Return decrypted api_key and secret_key for user_id from api_credentials table."""
+    """
+    Retorna credenciais descriptografadas do usuário.
+    Tenta primeiro em api_credentials (tabela dedicada).
+    Fallback para users.api_key (onde o dashboard_server.py salva).
+    """
+    from app.security import decrypt_credential
     with _get_conn() as conn:
-        row = conn.execute(
-            "SELECT api_key, secret_key FROM api_credentials WHERE user_id=?", (user_id,)
-        ).fetchone()
-        if row is None:
-            return None
-        from app.security import decrypt_credential
-        api_key_enc = row["api_key"]
-        secret_key_enc = row["secret_key"] or ""
+        # Tentativa 1: tabela api_credentials dedicada
         try:
-            api_key = decrypt_credential(api_key_enc) if api_key_enc else None
-            secret_key = decrypt_credential(secret_key_enc) if secret_key_enc else None
+            row = conn.execute(
+                "SELECT api_key, secret_key FROM api_credentials WHERE user_id=?", (user_id,)
+            ).fetchone()
+            if row and row["api_key"]:
+                try:
+                    return {
+                        "api_key":    decrypt_credential(row["api_key"]),
+                        "secret_key": decrypt_credential(row["secret_key"] or ""),
+                    }
+                except Exception:
+                    pass
         except Exception:
-            return None
-        return {"api_key": api_key, "secret_key": secret_key}
+            pass  # tabela api_credentials não existe
+
+        # Fallback: users.api_key (onde dashboard_server.py persiste as chaves)
+        row = conn.execute(
+            "SELECT api_key, secret_key FROM users WHERE id=?", (user_id,)
+        ).fetchone()
+        if row and row["api_key"]:
+            try:
+                return {
+                    "api_key":    decrypt_credential(row["api_key"]),
+                    "secret_key": decrypt_credential(row["secret_key"] or ""),
+                }
+            except Exception:
+                return None
+    return None
 
 #def migrate_to_multiuser(owner_username: str = "darkpsy") -> dict:
 #    """

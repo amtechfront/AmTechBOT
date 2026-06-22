@@ -15,7 +15,8 @@ updateClock();
 // ════════════════════════════════════════════════════════════════════
 (function spawnParticles() {
     const container = document.getElementById('particles');
-    const colors    = ['var(--cyan)', 'var(--purple)', 'var(--magenta)', 'var(--green)'];
+    if (!container) return;
+    const colors = ['var(--cyan)', 'var(--purple)', 'var(--magenta)', 'var(--green)'];
     for (let i = 0; i < 30; i++) {
         const p    = document.createElement('div');
         p.className = 'particle';
@@ -35,7 +36,7 @@ updateClock();
 })();
 
 // ════════════════════════════════════════════════════════════════════
-// CONFIGURAÇÕES E DADOS DO BOOT
+// BOOT SEQUENCE
 // ════════════════════════════════════════════════════════════════════
 const BOOT_LINES = [
     { text: '> AMTECHBOT v6.4 ETH — BOOT SEQUENCE INITIATED', cls: 'boot-hi', delay: 100 },
@@ -50,109 +51,38 @@ const BOOT_LINES = [
     { text: '> AUTHENTICATION SUCCESS ■', cls: 'boot-hi', delay: 1222 },
 ];
 
+async function runBootSequence() {
+    const bootContainer = document.getElementById('bootLines');
+    const pctEl         = document.getElementById('bootPct');
+    if (!bootContainer || !pctEl) { window.location.href = '/'; return; }
+
+    for (const [i, line] of BOOT_LINES.entries()) {
+        await new Promise(r => setTimeout(r, line.delay));
+        const div = document.createElement('div');
+        div.className = 'boot-line ' + line.cls;
+        div.textContent = line.text;
+        bootContainer.appendChild(div);
+        bootContainer.scrollTop = bootContainer.scrollHeight;
+        const progress = Math.round(((i + 1) / BOOT_LINES.length) * 100);
+        pctEl.textContent = progress + '%';
+        pctEl.style.color = progress === 100 ? 'var(--green)' : 'var(--cyan)';
+    }
+    setTimeout(() => { window.location.href = '/'; }, 1000);
+}
+
 // ════════════════════════════════════════════════════════════════════
-// HELPER: lê o CSRF token do DOM
-// ══════════════════════════════════════════
+// HELPER: CSRF token
+// ════════════════════════════════════════════════════════════════════
 function getCsrfToken() {
     const el = document.getElementById('csrf_token');
     return el ? el.value : '';
 }
 
 // ════════════════════════════════════════════════════════════════════
-// FLUXO DE NAVEGAÇÃO
-// ════════════════════════════════════════════════════════════════════
-
-// ✅ Listener único no mainStartBtn (sem duplicata)
-document.getElementById('mainStartBtn').addEventListener('click', () => {
-    document.getElementById('startScreen').style.display = 'none';
-    document.getElementById('loginCard').style.display = 'block';
-});
-
-// Botão AUTENTICAR — chama doLogin()
-document.getElementById('loginBtn').addEventListener('click', doLogin);
-
-// ════════════════════════════════════════════════════════════════════
-// MOTOR DO BOOT SEQUENCE
-// ════════════════════════════════════════════════════════════════════
-async function runBootSequence() {
-    const bootContainer = document.getElementById('bootLines');
-    const pctEl = document.getElementById('bootPct');
-
-    for (const [i, line] of BOOT_LINES.entries()) {
-        await new Promise(r => setTimeout(r, line.delay));
-
-        const div = document.createElement('div');
-        div.className = 'boot-line ' + line.cls;
-        div.textContent = line.text;
-        bootContainer.appendChild(div);
-
-        bootContainer.scrollTop = bootContainer.scrollHeight;
-
-        const progress = Math.round(((i + 1) / BOOT_LINES.length) * 100);
-        pctEl.textContent = progress + '%';
-        pctEl.style.color = progress === 100 ? 'var(--green)' : 'var(--cyan)';
-    }
-
-    setTimeout(() => {
-        window.location.href = '/';
-    }, 1000);
-}
-
-// ════════════════════════════════════════════════════════════════════
-// NAVEGAÇÃO ENTRE TELAS
-// ════════════════════════════════════════════════════════════════════
-function showLoginCard() {
-    const boot  = document.getElementById('bootScreen');
-    const login = document.getElementById('loginCard');
-    const btn   = document.getElementById('startBtn');
-
-    document.body.classList.add('flicker-effect');
-
-    btn.textContent           = '[ ACESSO LIBERADO ]';
-    btn.style.color           = 'var(--green)';
-    btn.style.borderColor     = 'var(--green)';
-    btn.style.boxShadow       = '0 0 20px rgba(0,255,136,0.3)';
-    btn.style.textShadow      = '0 0 10px var(--green)';
-    btn.style.pointerEvents   = 'none';
-    btn.style.letterSpacing   = '4px';
-
-    setTimeout(() => {
-        boot.style.transition = 'opacity 0.4s, transform 0.4s';
-        boot.style.opacity    = '0';
-        boot.style.transform  = 'translateY(-12px)';
-        setTimeout(() => {
-            document.body.classList.remove('flicker-effect');
-            boot.style.display = 'none';
-            login.classList.add('show');
-            setTimeout(() => document.getElementById('username').focus(), 100);
-        }, 400);
-    }, 400);
-}
-
-function showRegister() {
-    const login = document.getElementById('loginCard');
-    const reg   = document.getElementById('registerCard');
-    login.classList.remove('show');
-    login.style.display = 'none';
-    reg.style.display   = 'block';
-    reg.classList.add('show');
-    setTimeout(() => document.getElementById('reg_username').focus(), 100);
-}
-
-function showLogin() {
-    const login = document.getElementById('loginCard');
-    const reg   = document.getElementById('registerCard');
-    reg.classList.remove('show');
-    reg.style.display   = 'none';
-    login.style.display = 'block';
-    login.classList.add('show');
-    setTimeout(() => document.getElementById('username').focus(), 100);
-}
-
-// ════════════════════════════════════════════════════════════════════
-// HELPER DE ERRO
+// HELPER: exibir erro
 // ════════════════════════════════════════════════════════════════════
 function showError(el, msg) {
+    if (!el) return;
     el.textContent = '⚠ ' + msg;
     el.classList.remove('show');
     void el.offsetWidth;
@@ -160,13 +90,121 @@ function showError(el, msg) {
 }
 
 // ════════════════════════════════════════════════════════════════════
+// HELPER: foco seguro — FIX #1 (TypeError: Cannot read properties of null)
+// ════════════════════════════════════════════════════════════════════
+function safeFocus(id, delay = 100) {
+    setTimeout(() => {
+        const el = document.getElementById(id);
+        if (el) el.focus();
+    }, delay);
+}
+
+// ════════════════════════════════════════════════════════════════════
+// NAVEGAÇÃO ENTRE TELAS
+// ════════════════════════════════════════════════════════════════════
+function showRegister() {
+    const login = document.getElementById('loginCard');
+    const reg   = document.getElementById('registerCard');
+    if (!login || !reg) return;
+
+    login.classList.remove('show');
+    login.style.display = 'none';
+
+    // Injeta o formulário de registro se ainda não existir no DOM
+    if (!document.getElementById('reg_username')) {
+        reg.innerHTML = buildRegisterForm();
+        document.getElementById('registerBtn').addEventListener('click', doRegister);
+        document.getElementById('backToLoginBtn').addEventListener('click', showLogin);
+    }
+
+    reg.style.display = 'block';
+    reg.classList.add('show');
+    safeFocus('reg_username');
+}
+
+function showLogin() {
+    const login = document.getElementById('loginCard');
+    const reg   = document.getElementById('registerCard');
+    if (reg)   { reg.classList.remove('show');   reg.style.display   = 'none';  }
+    if (!login) return;
+    login.style.display = 'block';
+    login.classList.add('show');
+    safeFocus('username');
+}
+
+// Monta o HTML do formulário de cadastro dinamicamente
+// (registerCard no HTML é um <div> vazio — preenchemos aqui para manter tudo em um arquivo)
+function buildRegisterForm() {
+    return `
+    <div class="login-header">
+        <span class="login-title">CRIAR CONTA</span>
+        <div class="login-dot-row">
+            <div class="login-dot"></div>
+            <div class="login-dot"></div>
+            <div class="login-dot"></div>
+        </div>
+    </div>
+    <div class="login-body">
+        <div id="registerError"></div>
+
+        <div class="input-group">
+            <label class="input-label">Usuário</label>
+            <div class="input-wrap">
+                <span class="input-icon">◈</span>
+                <input type="text" class="login-input" id="reg_username" placeholder="user_id" autocomplete="username">
+                <div class="input-line"></div>
+            </div>
+        </div>
+
+        <div class="input-group">
+            <label class="input-label">E-mail</label>
+            <div class="input-wrap">
+                <span class="input-icon">◉</span>
+                <input type="email" class="login-input" id="reg_email" placeholder="seu@email.com" autocomplete="email">
+                <div class="input-line"></div>
+            </div>
+        </div>
+
+        <div class="input-group">
+            <label class="input-label">Senha</label>
+            <div class="input-wrap">
+                <span class="input-icon">◆</span>
+                <input type="password" class="login-input" id="reg_password" placeholder="mínimo 6 caracteres" autocomplete="new-password">
+                <div class="input-line"></div>
+            </div>
+        </div>
+
+        <div class="input-group">
+            <label class="input-label">Confirmar Senha</label>
+            <div class="input-wrap">
+                <span class="input-icon">◆</span>
+                <input type="password" class="login-input" id="reg_confirm" placeholder="repita a senha" autocomplete="new-password">
+                <div class="input-line"></div>
+            </div>
+        </div>
+
+        <button class="login-btn" id="registerBtn">CRIAR CONTA</button>
+        <button class="login-btn btn-secondary" id="backToLoginBtn">← VOLTAR</button>
+    </div>
+    <div class="login-footer">
+        <span><span class="status-dot"></span>SISTEMA ONLINE</span>
+        <span>v6.4 ETH</span>
+    </div>`;
+}
+
+// ════════════════════════════════════════════════════════════════════
 // AUTENTICAÇÃO — LOGIN
 // ════════════════════════════════════════════════════════════════════
 async function doLogin() {
-    const username = document.getElementById('username').value.trim();
-    const password = document.getElementById('password').value;
-    const btn      = document.getElementById('loginBtn');
-    const errEl    = document.getElementById('loginError');
+    const usernameEl = document.getElementById('username');
+    const passwordEl = document.getElementById('password');
+    const btn        = document.getElementById('loginBtn');
+    const errEl      = document.getElementById('loginError');
+
+    if (!usernameEl || !passwordEl || !btn) return;
+
+    const username = usernameEl.value.trim();
+    const password = passwordEl.value;
 
     if (!username || !password) return showError(errEl, 'PREENCHA OS CAMPOS');
 
@@ -175,36 +213,30 @@ async function doLogin() {
 
     try {
         const res = await fetch('/auth/login', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': getCsrfToken()  // ✅ CSRF token incluído
-            },
-            body: JSON.stringify({ username, password })
+            method:  'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+            body:    JSON.stringify({ username, password }),
         });
 
+        // FIX #8: trata 400/500 antes de tentar .json()
         if (!res.ok) {
-            const errorText = await res.text();
-            console.error('Erro do Servidor:', errorText);
             btn.classList.remove('loading');
             btn.textContent = 'AUTENTICAR';
-            showError(errEl, 'ERRO NO SERVIDOR');
+            showError(errEl, res.status === 429 ? 'MUITAS TENTATIVAS — AGUARDE' : 'ERRO NO SERVIDOR (' + res.status + ')');
             return;
         }
 
         const data = await res.json();
 
         if (data.require_2fa) {
-            // Esconde campos de usuário/senha
             document.getElementById('username').closest('.input-group').style.display = 'none';
             document.getElementById('password').closest('.input-group').style.display = 'none';
-
-            // Exibe bloco 2FA
             document.getElementById('mfaBlock').style.display = 'block';
             btn.classList.remove('loading');
             btn.textContent = 'VALIDAR TOKEN';
             btn.removeEventListener('click', doLogin);
             btn.addEventListener('click', verify2FA);
+            safeFocus('mfaCode');
 
         } else if (data.ok) {
             document.getElementById('loginCard').style.display = 'none';
@@ -229,32 +261,29 @@ async function doLogin() {
 // AUTENTICAÇÃO — 2FA
 // ════════════════════════════════════════════════════════════════════
 async function verify2FA() {
-    const code  = document.getElementById('mfaCode').value;
-    const btn   = document.getElementById('loginBtn');
-    const errEl = document.getElementById('loginError');
+    const codeEl = document.getElementById('mfaCode');
+    const btn    = document.getElementById('loginBtn');
+    const errEl  = document.getElementById('loginError');
+    if (!codeEl || !btn) return;
 
     btn.classList.add('loading');
     btn.textContent = 'VERIFICANDO...';
 
     try {
         const res = await fetch('/auth/mfa/verify-login', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': getCsrfToken()  // ✅ CSRF token incluído
-            },
-            body: JSON.stringify({ code })
+            method:  'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+            body:    JSON.stringify({ code: codeEl.value }),
         });
 
         if (!res.ok) {
             btn.classList.remove('loading');
             btn.textContent = 'VALIDAR TOKEN';
-            showError(errEl, 'ERRO NO SERVIDOR');
+            showError(errEl, 'ERRO NO SERVIDOR (' + res.status + ')');
             return;
         }
 
         const data = await res.json();
-
         if (data.ok) {
             window.location.href = '/';
         } else {
@@ -275,50 +304,74 @@ async function verify2FA() {
 // AUTENTICAÇÃO — REGISTRO
 // ════════════════════════════════════════════════════════════════════
 async function doRegister() {
-    const username = document.getElementById('reg_username').value.trim();
-    const password = document.getElementById('reg_password').value;
-    const confirm  = document.getElementById('reg_confirm').value;
-    const errEl    = document.getElementById('registerError');
-    const btn      = document.getElementById('registerBtn');
+    const usernameEl = document.getElementById('reg_username');
+    const emailEl    = document.getElementById('reg_email');
+    const passwordEl = document.getElementById('reg_password');
+    const confirmEl  = document.getElementById('reg_confirm');
+    const errEl      = document.getElementById('registerError');
+    const btn        = document.getElementById('registerBtn');
 
-    if (!username || !password) {
-        showError(errEl, 'PREENCHA TODOS OS CAMPOS');
+    if (!usernameEl || !emailEl || !passwordEl || !confirmEl || !btn) return;
+
+    const username = usernameEl.value.trim();
+    const email    = emailEl.value.trim().toLowerCase();
+    const password = passwordEl.value;
+    const confirm  = confirmEl.value;
+    // Password complexity check
+    const passwordRegex = /^(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%&*]).{6,}$/;
+    if (!passwordRegex.test(password)) {
+        showModal('Regras de Senha', '<ul><li>Pelo menos uma letra maiúscula</li><li>Pelo menos um número</li><li>Pelo menos um caractere especial parmi: ! @ # $ % & *</li><li>Mínimo de 6 caracteres</li></ul>');
         return;
+    }
+
+    // Validações no frontend
+    if (!username || !email || !password) {
+        showError(errEl, 'PREENCHA TODOS OS CAMPOS'); return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        showError(errEl, 'E-MAIL INVÁLIDO'); return;
     }
     if (password !== confirm) {
-        showError(errEl, 'AS SENHAS NÃO COINCIDEM');
-        return;
-    }
-    if (password.length < 6) {
-        showError(errEl, 'SENHA MÍNIMA: 6 CARACTERES');
-        return;
+        showError(errEl, 'AS SENHAS NÃO COINCIDEM'); return;
     }
 
     btn.classList.add('loading');
-    btn.textContent = 'CRIANDO CONTA';
+    btn.textContent = 'CRIANDO CONTA...';
 
     try {
         const res = await fetch('/auth/register', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': getCsrfToken()  // ✅ CSRF token incluído
-            },
-            body: JSON.stringify({ username, password }),
+            method:  'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+            body:    JSON.stringify({ username, email, password }),
         });
-        const data = await res.json();
+
+        // FIX #8: nunca deixar o loader rodando em caso de erro HTTP
+        const data = await res.json().catch(() => ({}));
 
         btn.classList.remove('loading');
         btn.textContent = 'CRIAR CONTA';
 
+        if (!res.ok) {
+            if (res.status === 409) {
+                showModal('Erro no Cadastro', 'Este e-mail ou nome de usuário já está sendo utilizado.');
+                return;
+            }
+            showError(errEl, data.error || 'ERRO ' + res.status);
+            return;
+        }
+
         if (data.ok) {
             showLogin();
-            document.getElementById('username').value = username;
-            document.getElementById('password').focus();
+            // FIX #5: usa safeFocus em vez de .focus() direto
+            const usernameLogin = document.getElementById('username');
+            if (usernameLogin) usernameLogin.value = username;
+            safeFocus('password');
         } else {
             showError(errEl, data.error || 'ERRO AO CRIAR CONTA');
         }
+
     } catch (e) {
+        console.error('Erro no registro:', e);
         btn.classList.remove('loading');
         btn.textContent = 'CRIAR CONTA';
         showError(errEl, 'ERRO DE CONEXÃO COM O SERVIDOR');
@@ -326,17 +379,50 @@ async function doRegister() {
 }
 
 // ════════════════════════════════════════════════════════════════════
-// DISPARADORES DOS BOTÕES (Coloque isso antes das funções async)
+// LISTENERS — bloco único, sem duplicatas  (FIX #2)
 // ════════════════════════════════════════════════════════════════════
-
-// 1. Botão "INICIAR SISTEMA" na tela inicial
 document.getElementById('mainStartBtn').addEventListener('click', () => {
     document.getElementById('startScreen').style.display = 'none';
-    document.getElementById('loginCard').style.display = 'block';
+    document.getElementById('loginCard').style.display   = 'block';
+    // FIX #1: showLoginCard() removida — referenciava 'startBtn' que não existe
+    safeFocus('username');
 });
 
-// 2. Botão "AUTENTICAR" (Login)
 document.getElementById('loginBtn').addEventListener('click', doLogin);
-
-// 3. Botão "CRIAR NOVA CONTA"
 document.getElementById('registerNavBtn').addEventListener('click', showRegister);
+
+// Password Modal Functions
+function showModal(title, message) {
+    const modal = document.getElementById('infoModal');
+    if (!modal) {
+        console.error('Modal element not found');
+        return;
+    }
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalMessage').innerHTML = message;
+    modal.style.display = 'block';
+}
+
+function hideModal() {
+    const modal = document.getElementById('infoModal');
+    if (!modal) {
+        console.error('Modal element not found');
+        return;
+    }
+    modal.style.display = 'none';
+}
+
+// Attach close event
+document.addEventListener('DOMContentLoaded', function() {
+    var modal = document.getElementById('infoModal');
+    var span = document.getElementsByClassName('close')[0];
+    if (span) {
+        span.onclick = function() { modal.style.display = 'none'; }
+    }
+    window.onclick = function(event) {
+        if (event.target == modal) {
+            modal.style.display = 'none';
+        }
+    }
+});
+

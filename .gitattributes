@@ -1,0 +1,13 @@
+# Definir comportamento padrão para todos os arquivos de texto
+* text=auto eol=lf
+
+# Exceções específicas (se necessário)
+# Arquivos batch do Windows geralmente devem ter CRLF no working directory
+# .bat text eol=crlf
+# .cmd text eol=crlf
+
+# Arquivos de mercado/CSV podem variar - manter como estão no repositório
+# *.csv -text
+
+# Documentação e markdown geralmente LF
+# *.md text eol=lf

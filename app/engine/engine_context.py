@@ -41,7 +41,7 @@ class UserContext:
 
     @property
     def stop_loss(self) -> float:
-        return float(self.settings.get("stop_loss", 0.015))
+        return float(self.settings.get("stop_loss", 0.013))  # ← OTIMIZADO Monte Carlo
 
     @property
     def trailing_stop(self) -> float:
@@ -49,7 +49,7 @@ class UserContext:
 
     @property
     def min_profit_to_trail(self) -> float:
-        return float(self.settings.get("min_profit_to_trail", 0.015))
+        return float(self.settings.get("min_profit_to_trail", 0.016))  # ← OTIMIZADO Monte Carlo
 
     @property
     def tp_partial_pct(self) -> float:
@@ -91,8 +91,8 @@ def build_context(username: str) -> "UserContext":
     if not user:
         raise ValueError(f"Usuário '{username}' não encontrado.")
 
-    if not user.get("bot_enabled"):
-        raise ValueError(f"Bot desabilitado para '{username}'. Ative pelo dashboard.")
+    # bot_enabled é verificado no loop principal (is_bot_enabled()) — não aqui.
+    # Bloquear no build_context impede o contexto de ser criado para checar o estado.
 
     # ── 2. Busca credenciais da tabela api_credentials (já descriptografadas) ─
     # NOTA: get_api_credentials() lê de api_credentials, não de users.api_key
@@ -123,8 +123,8 @@ def build_context(username: str) -> "UserContext":
 
     # ── 3. Monta settings do usuário (carregados do banco a cada boot) ────────
     settings = {
-        "stop_loss":           user.get("stop_loss",           0.015),
-        "min_profit_to_trail": user.get("min_profit_to_trail", 0.015),
+        "stop_loss":           user.get("stop_loss",           0.013),  # ← OTIMIZADO Monte Carlo
+        "min_profit_to_trail": user.get("min_profit_to_trail", 0.016),  # ← OTIMIZADO Monte Carlo
         "trailing_stop":       user.get("trailing_stop",       0.008),
         "tp_partial_pct":      user.get("tp_partial_pct",      0.025),
         "tp_partial_qty":      user.get("tp_partial_qty",      0.50),

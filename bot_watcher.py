@@ -93,30 +93,30 @@ def _get_conn() -> sqlite3.Connection:
 
 def get_enabled_users() -> list[dict]:
     """
-    Retorna usuários com bot_enabled=1 E credenciais válidas em api_credentials.
-
-    CORREÇÃO: lê de api_credentials (não de users.api_key) para compatibilidade
-    com o sistema que migrou as chaves para a tabela dedicada.
+    Retorna usuários com bot_enabled=1 E credenciais válidas, buscando em
+    api_credentials OU users.api_key (as duas tabelas coexistem no banco real —
+    usuários antigos têm chaves em users, novos em api_credentials).
     """
     try:
         conn = _get_conn()
 
-        # Tenta primeiro pela tabela api_credentials (sistema atual)
         try:
             rows = conn.execute("""
-                SELECT u.username
+                SELECT DISTINCT u.username
                   FROM users u
-                  JOIN api_credentials ac ON ac.user_id = u.id
+                  LEFT JOIN api_credentials ac ON ac.user_id = u.id
                  WHERE u.bot_enabled = 1
                    AND u.is_active   = 1
-                   AND ac.api_key    IS NOT NULL
-                   AND ac.api_key    != ''
-                   AND ac.secret_key IS NOT NULL
-                   AND ac.secret_key != ''
+                   AND (
+                        (ac.api_key IS NOT NULL AND ac.api_key != ''
+                         AND ac.secret_key IS NOT NULL AND ac.secret_key != '')
+                     OR (u.api_key IS NOT NULL AND u.api_key != ''
+                         AND u.secret_key IS NOT NULL AND u.secret_key != '')
+                   )
             """).fetchall()
         except sqlite3.OperationalError:
-            # Fallback: api_credentials não existe — usa users.api_key
-            logger.warning("Tabela api_credentials não encontrada — usando users.api_key")
+            # Fallback: tabela api_credentials realmente não existe no schema
+            logger.warning("Tabela api_credentials não encontrada — usando só users.api_key")
             rows = conn.execute("""
                 SELECT username
                   FROM users
@@ -138,20 +138,18 @@ def get_enabled_users() -> list[dict]:
 
 
 # ── Gerenciamento de processos ────────────────────────────────────────────────
-def _bot_log_file(username: str):
-    """Arquivo de log dedicado por usuário — evita deadlock de buffer PIPE."""
-    path = LOG_DIR / f"bot_{username}.log"
-    return open(path, "a", encoding="utf-8")
-
-
 def start_bot(username: str) -> subprocess.Popen | None:
+    """Inicia o bot. O file handle é fechado no processo pai após o Popen —
+    o processo filho herda o FD do sistema operacional e continua escrevendo
+    normalmente. Sem isso, cada restart acumulava um FD aberto no watcher."""
+    log_path = LOG_DIR / f"bot_{username}.log"
     try:
-        log_file = _bot_log_file(username)
-        proc = subprocess.Popen(
-            [sys.executable, str(BOT_SCRIPT), "--user", username],
-            stdout=log_file,
-            stderr=log_file,   # redireciona stderr para arquivo — evita deadlock
-        )
+        with open(log_path, "a", encoding="utf-8", errors="replace") as log_file:
+            proc = subprocess.Popen(
+                [sys.executable, str(BOT_SCRIPT), "--user", username],
+                stdout=log_file,
+                stderr=log_file,   # redireciona stderr para arquivo — evita deadlock
+            )
         logger.info("🟢 Bot iniciado | user=%s | pid=%d | log=bot_%s.log",
                     username, proc.pid, username)
         return proc
@@ -227,6 +225,12 @@ def manage_bots() -> None:
                     else:
                         remaining = int(bp.next_allowed - now)
                         logger.info("⏳ Backoff | user=%s | %ds restantes", username, remaining)
+
+                elif bp.crash_count > 0 and (now - bp.started_at) > 300:
+                    # Uptime estável por 5min — reseta o contador de crash
+                    # para não acumular backoff exponencial indefinidamente
+                    logger.info("✅ Uptime estável (5min) — reset crash_count | user=%s", username)
+                    bp.crash_count = 0
 
             # 3. Encerra bots desabilitados
             for username in list(active.keys()):
