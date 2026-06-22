@@ -20,3 +20,5 @@ logs/
 # Sistema
 
 Thumbs.db
+# Backups - NÃO versionar
+backups/
