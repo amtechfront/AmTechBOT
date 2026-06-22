@@ -15,6 +15,7 @@ window.tp2Line           = null;
 window.stopLine          = null;
 window.activeTradeLevels = null;
 
+let modalJaExibido = false;
 
 // ============================================================================
 // API BASE URL
@@ -86,9 +87,15 @@ function initChart() {
     const el = document.getElementById("tvChart");
     if (!el || window.chartInstance) return;
 
+    // Aguarda dimensões reais antes de inicializar
+    if (el.clientWidth === 0 || el.clientHeight === 0) {
+        setTimeout(initChart, 100);
+        return;
+    }
+
     window.chartInstance = LightweightCharts.createChart(el, {
-        width:  el.clientWidth  || 800,
-        height: el.clientHeight || 600,
+        width:  el.clientWidth,
+        height: el.clientHeight,
         layout: { background: { type: "solid", color: "#0d1320" }, textColor: "#d1d4dc" },
         grid:   { vertLines: { color: "#1e2633" }, horzLines: { color: "#1e2633" } },
         crosshair: {
@@ -110,7 +117,15 @@ function initChart() {
         window.chartInstance.applyOptions({ width, height });
     }).observe(el);
 
-    window.chartInstance.timeScale().fitContent();
+    // Força ajuste após render completo
+    requestAnimationFrame(() => {
+        window.chartInstance.applyOptions({
+            width:  el.clientWidth,
+            height: el.clientHeight,
+        });
+        window.chartInstance.timeScale().fitContent();
+    });
+
     _renderToggleBtn();
 }
 
@@ -261,7 +276,14 @@ function drawTradeLevels() {
 
 function updateChart(data, history) {
     if (!data || data.length === 0) return;
-    if (!window.chartInstance) initChart();
+    if (!window.chartInstance) {
+        initChart();
+        // Chart ainda não está pronto — agenda re-render e sai
+        if (!window.chartInstance) {
+            setTimeout(() => updateChart(data, history), 200);
+            return;
+        }
+    }
     const lineData  = data.map(c => ({ time: c.t, value: c.c }));
     const ema20Data = calcEMA(lineData, 20);
     const { upper, lower } = calcBB(lineData, 20);
@@ -276,8 +298,8 @@ function updateChart(data, history) {
     if (window.ema20Series)   window.ema20Series.setData(ema20Data);
     if (window.bbUpperSeries) window.bbUpperSeries.setData(upper);
     if (window.bbLowerSeries) window.bbLowerSeries.setData(lower);
-    drawTradeLevels(); // sempre após setData
-    window.chartInstance.timeScale().fitContent();
+    drawTradeLevels();
+    if (window.chartInstance) window.chartInstance.timeScale().fitContent();
 }
 
 // ============================================================================
@@ -397,6 +419,127 @@ function renderMACD(ind) {
 }
 
 // ============================================================================
+// FILTROS DINÂMICOS — muda os critérios conforme o modo do Comandante
+// ============================================================================
+const CMD_COLORS = {
+    PUMP:     '#00f0ff',
+    REVERSAL: '#7b2ffc',
+    BREAKOUT: '#00ff88',
+    STANDBY:  '#666',
+};
+
+const CMD_PHRASES = {
+    PUMP:     '🚀 Foguete! Preparando entrada...',
+    REVERSAL: '🔄 Reversão à vista...',
+    BREAKOUT: '💥 Rompimento! Vamos!',
+    STANDBY:  '😴 Aguardando oportunidade...',
+};
+
+// Gradiente da íris: vermelho (0) → amarelo (50) → verde (100), em HSL.
+// Saturação e luminosidade sobem com a confiança para reforçar o efeito
+// de "intensidade" pedido — confiança baixa fica mais escura/dessaturada,
+// confiança alta fica vívida e brilhante.
+function confToIrisColor(conf) {
+    const c = Math.max(0, Math.min(100, conf ?? 0));
+    const hue = (c / 100) * 120;              // 0=vermelho, 60=amarelo, 120=verde
+    const sat = 70 + (c / 100) * 30;           // 70% → 100%
+    const light = 45 + (c / 100) * 15;         // 45% → 60% (mais vívido no topo)
+    return `hsl(${hue.toFixed(0)}, ${sat.toFixed(0)}%, ${light.toFixed(0)}%)`;
+}
+
+let _lastCmdMode = null;
+
+function updateCommanderAvatar(cmdMode, cmdConf) {
+    const mode  = CMD_COLORS[cmdMode] ? cmdMode : 'STANDBY';
+    const color = CMD_COLORS[mode];
+    const conf  = Math.max(0, Math.min(100, cmdConf ?? 0));
+
+    const card = document.getElementById('cmdEyeSvg')?.closest('.card');
+    if (card) card.style.setProperty('--cmd-color', color);
+
+    // Íris: cor própria por confiança (não usa var(--cmd-color), que é
+    // compartilhada com triângulo/órbitas/glow — esses continuam na cor do modo)
+    const irisColor = confToIrisColor(conf);
+    const irisEl = document.getElementById('cmdEyeIris');
+    if (irisEl) {
+        irisEl.style.fill = irisColor;
+        irisEl.style.filter = `drop-shadow(0 0 ${2 + conf/100*4}px ${irisColor})`;
+    }
+
+    // Intensidade geral do avatar (glow do triângulo + camada extra de glow
+    // de confiança) escala com a confiança — mantém a cor do modo, só
+    // aumenta o brilho. O glow de respiração (cmdEyeGlow) continua com sua
+    // própria animação independente por baixo desta camada.
+    const glowStrength = 4 + (conf / 100) * 10;       // 4px → 14px de blur no drop-shadow do triângulo
+    if (card) card.style.setProperty('--cmd-glow-blur', `${glowStrength.toFixed(1)}px`);
+
+    const confGlowEl = document.getElementById('cmdConfGlow');
+    if (confGlowEl) {
+        confGlowEl.style.fill = color;
+        confGlowEl.setAttribute('opacity', (conf / 100 * 0.35).toFixed(2));
+        confGlowEl.setAttribute('r', (18 + conf / 100 * 6).toFixed(1));
+    }
+
+    const modeLabel = document.getElementById('cmdModeLabel');
+    if (modeLabel) modeLabel.textContent = mode;
+
+    const confVal = document.getElementById('cmdConfVal');
+    if (confVal) confVal.textContent = Math.round(conf);
+
+    const phraseEl = document.getElementById('cmdEyePhrase');
+    if (phraseEl) phraseEl.textContent = CMD_PHRASES[mode];
+
+    // Efeito glitch na troca de modo — só dispara quando o modo realmente muda
+    if (_lastCmdMode !== null && _lastCmdMode !== mode) {
+        const svg = document.getElementById('cmdEyeSvg');
+        if (svg) {
+            svg.style.animation = 'none';
+            requestAnimationFrame(() => { svg.style.animation = 'cmdGlitch 0.35s steps(2, end)'; });
+        }
+    }
+    _lastCmdMode = mode;
+}
+
+if (!document.getElementById('cmdGlitchStyle')) {
+    const style = document.createElement('style');
+    style.id = 'cmdGlitchStyle';
+    style.textContent = `
+        @keyframes cmdGlitch {
+            0%   { transform: translate(0,0); filter: hue-rotate(0deg); opacity: 1; }
+            20%  { transform: translate(-2px,1px); filter: hue-rotate(60deg); opacity: 0.7; }
+            40%  { transform: translate(2px,-1px); filter: hue-rotate(-60deg); opacity: 0.9; }
+            60%  { transform: translate(-1px,0); filter: hue-rotate(30deg); opacity: 0.8; }
+            80%  { transform: translate(1px,1px); filter: hue-rotate(-30deg); opacity: 1; }
+            100% { transform: translate(0,0); filter: hue-rotate(0deg); opacity: 1; }
+        }
+        @keyframes cmdFloat {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            25%      { transform: translateY(-1.5px) rotate(-0.6deg); }
+            50%      { transform: translateY(0.5px) rotate(0deg); }
+            75%      { transform: translateY(-1px) rotate(0.6deg); }
+        }
+        @keyframes cmdGlow {
+            0%, 100% { opacity: 0.14; r: 16; }
+            50%      { opacity: 0.26; r: 19; }
+        }
+        @keyframes cmdBlink {
+            0%, 92%, 100% { transform: scaleY(1); }
+            95%           { transform: scaleY(0.12); }
+            97%           { transform: scaleY(0.6); }
+        }
+        @keyframes cmdIrisPulse {
+            0%, 100% { opacity: 1; }
+            50%      { opacity: 0.82; }
+        }
+        @keyframes cmdSparkle {
+            0%, 100% { opacity: 0.55; }
+            50%      { opacity: 0.95; }
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+// ============================================================================
 // ATUALIZAÇÃO DA UI
 // ============================================================================
 function updateUI(data) {
@@ -448,7 +591,7 @@ function updateUI(data) {
     set('hToday',      fmtUsd(s.today_pnl_usd), s.today_pnl_usd);
     set('hMonth',      fmtUsd(s.month_pnl_usd), s.month_pnl_usd);
     set('hTotal',      fmtUsd(s.total_pnl_usd), s.total_pnl_usd);
-    set('hBalance',    `$${(data.balance || 0).toFixed(2)}`);
+    set('hBalance',    window._lastBalance != null ? `$${window._lastBalance.toFixed(2)}` : '—');
     set('todayPnl',    fmtUsd(s.today_pnl_usd), s.today_pnl_usd);
     set('wins',        s.wins         ?? '—');
     set('losses',      s.losses       ?? '—');
@@ -458,7 +601,7 @@ function updateUI(data) {
     const wrBarEl = document.getElementById('wrBar');
     if (wrBarEl) wrBarEl.style.width = `${s.win_rate || 0}%`;
 
-    const bal = data.balance || 0;
+    const bal = window._lastBalance ?? 0;
     set('balance', `$${bal.toFixed(2)}`);
     const sRiskEl    = document.getElementById('s_risk');
     const capTradeEl = document.getElementById('capTrade');
@@ -479,7 +622,7 @@ function updateUI(data) {
     }
     const lastUpdEl = document.getElementById('lastUpd');
     if (data.last_updated && lastUpdEl)
-        lastUpdEl.textContent = `atualizado: ${new Date(data.last_updated).toLocaleTimeString('pt-BR')}`;
+        lastUpdEl.textContent = ` ${new Date(data.last_updated).toLocaleTimeString('pt-BR')}`;
 
     // ── Posições abertas ──────────────────────────────────────────────────────
     const positions = data.positions || {};
@@ -548,23 +691,10 @@ function updateUI(data) {
         const ok       = ind.atr_ok;
         const atrBadge = document.getElementById('atrBadge');
         if (atrBadge) { atrBadge.textContent = ok ? 'OK' : 'LOW'; atrBadge.className = 'atr-badge ' + (ok ? 'atr-ok' : 'atr-low'); }
-        dot('fATR', ok);
-        set('fATRVal', `${ind.atr_pct}%`);
-    }
-    if (ind.volume_ok != null) {
-        dot('fVol', ind.volume_ok);
-        const fVolVal = document.getElementById('fVolVal');
-        if (fVolVal) {
-            fVolVal.textContent = ind.volume_ok ? `${ind.volume_ratio}x ✓` : `${ind.volume_ratio}x LOW`;
-            fVolVal.style.color = ind.volume_ok ? 'var(--green)' : 'var(--red)';
-        }
     }
     if (ind.rsi != null) {
         const rsiOk = ind.rsi < 42;
         set('rsiVal', ind.rsi.toFixed(1));
-        dot('fRSI', rsiOk);
-        const fRSIVal = document.getElementById('fRSIVal');
-        if (fRSIVal) { fRSIVal.textContent = ind.rsi.toFixed(1); fRSIVal.style.color = rsiOk ? 'var(--green)' : 'var(--text2)'; }
         const needle = document.getElementById('rsiNeedle');
         if (needle) needle.style.left = `${ind.rsi}%`;
     }
@@ -585,39 +715,105 @@ function updateUI(data) {
     // ── MACD ──────────────────────────────────────────────────────────────────
     renderMACD(ind);
 
-    // ── Score híbrido 0–100 ───────────────────────────────────────────────────
-    // BUG CORRIGIDO: isTrendSafe e isVolatilitySafe declaradas duas vezes com
-    // const → SyntaxError fatal. Penalidades aplicadas duas vezes → score errado.
-    // Tudo centralizado em calcScoreHibrido(), chamado uma única vez.
-    const scoreHibrido = calcScoreHibrido(rawScore, ind, data);
+    // ── Modo do Comandante — card dinâmico ────────────────────────────────────
+    // data.comandante = { mode, conf, scores } vindo do mtf_cache.json via /api/state
+    const cmd       = data.comandante || {};
+    const cmdMode   = cmd.mode   || '—';
+    const cmdConf   = cmd.conf   || 0;
+    const cmdScores = cmd.scores || { PUMP: 0, REVERSAL: 0, BREAKOUT: 0 };
 
-    const scoreEl = document.getElementById('scoreNum');
-    if (scoreEl) {
-        scoreEl.innerHTML = `${scoreHibrido.toFixed(0)}<span class="score-denom">/100</span>`;
-        scoreEl.className = 'score-num ' + (
-            scoreHibrido >= 80 ? 'glow-green' :
-            scoreHibrido >= 50 ? 'glow-yellow' : 'glow-red'
-        );
+    // Painel do Comandante (canto inferior esquerdo)
+    const cmdModeEl = document.getElementById('comandanteMode');
+    const cmdDescEl = document.getElementById('comandanteDesc');
+    if (cmdModeEl) cmdModeEl.textContent = cmdMode;
+    if (cmdDescEl) {
+        const modeDescs = {
+            'PUMP':     'uptrend confirmado em 1h e 15m',
+            'REVERSAL': 'macro negativa + exaustão vendedora',
+            'BREAKOUT': 'aguardando rompimento de resistência',
+            'STANDBY':  'lateralização — capital preservado',
+        };
+        cmdDescEl.textContent = modeDescs[cmdMode] || 'aguardando dados...';
     }
 
-    // ── Signal badge + card ───────────────────────────────────────────────────
-    // BUG CORRIGIDO: isEntryReady usada sem ser declarada → ReferenceError.
-    // Agora calculada por calcSignal() e usada localmente.
-    const signal  = calcSignal(rawScore, ind, data);
-    const sigCard = document.getElementById('signalCard');
+    // Avatar do Comandante — modo, confiança, frase (sem indicadores técnicos)
+    updateCommanderAvatar(cmdMode, cmdConf);
+
+    // Score principal = confiança do modo ativo
+    const scoreEl = document.getElementById('scoreNum');
+    if (scoreEl) {
+        if (cmdMode === 'STANDBY' || cmdMode === '—') {
+            scoreEl.innerHTML = `—<span class="score-denom">/100</span>`;
+            scoreEl.className = 'score-num glow-red';
+        } else {
+            scoreEl.innerHTML = `${cmdConf.toFixed(0)}<span class="score-denom">/100</span>`;
+            scoreEl.className = 'score-num ' + (
+                cmdConf >= 80 ? 'glow-green' :
+                cmdConf >= 45 ? 'glow-yellow' : 'glow-red'
+            );
+        }
+    }
+
+    // Label descritivo do modo
+    const scoreModeEl = document.getElementById('scoreModeLabel');
+    if (scoreModeEl) {
+        const modeLabels = {
+            'PUMP':     'UPTREND CONFIRMADO EM 1H E 15M',
+            'REVERSAL': 'CORREÇÃO — EXAUSTÃO VENDEDORA',
+            'BREAKOUT': 'AGUARDANDO ROMPIMENTO',
+            'STANDBY':  'LATERALIZAÇÃO — CAPITAL PRESERVADO',
+        };
+        scoreModeEl.textContent = modeLabels[cmdMode] || 'CONFIANÇA DO MODO ATIVO';
+    }
+
+    // Mini scores — destaca o modo ativo, mantém os outros visíveis porém apagados
+    const modeColors = { PUMP: 'var(--cyan)', REVERSAL: '#b060ff', BREAKOUT: 'var(--yellow)' };
+    [['PUMP','miniPump'], ['REVERSAL','miniRev'], ['BREAKOUT','miniBo']].forEach(([m, cardId]) => {
+        const card    = document.getElementById(cardId);
+        const valEl   = document.getElementById(cardId + 'Val');
+        const score   = cmdScores[m] || 0;
+        const isActive = m === cmdMode;
+        if (card) {
+            card.style.borderColor = isActive ? modeColors[m] : 'rgba(0,245,255,.12)';
+            card.style.background  = isActive ? 'rgba(0,0,0,.4)' : 'transparent';
+            card.style.boxShadow   = isActive ? `0 0 8px ${modeColors[m]}40` : 'none';
+        }
+        if (valEl) {
+            valEl.textContent = score.toFixed(0);
+            valEl.style.color = isActive ? modeColors[m] : 'var(--text2)';
+            valEl.style.fontWeight = isActive ? '900' : '700';
+        }
+    });
+
+    // Barra de força = confiança do modo ativo
+    const strengthEl    = document.getElementById('signalStrength');
+    const strengthBarEl = document.getElementById('signalStrengthBar');
+    if (strengthEl)    strengthEl.textContent = `${cmdConf.toFixed(0)}%`;
+    if (strengthBarEl) {
+        strengthBarEl.style.width      = `${Math.min(cmdConf, 100)}%`;
+        strengthBarEl.style.background =
+            cmdConf >= 80 ? 'linear-gradient(90deg,#00ff88,#00cc6a)' :
+            cmdConf >= 45 ? 'linear-gradient(90deg,#ffab00,#ff6d00)' :
+                            'linear-gradient(90deg,#ff4569,#cc1a42)';
+    }
+
+    // Signal badge
+    const sigCard  = document.getElementById('signalCard');
     const sigBadge = document.getElementById('signalBadge');
     if (sigCard) sigCard.classList.remove('entry-glow');
-
     if (sigBadge) {
         if (posKeys.length > 0) {
             sigBadge.textContent = '📌 EM POSIÇÃO';
             sigBadge.className   = 'signal-badge signal-wait';
-        } else if (signal === 'ENTRY_READY') {
-            sigBadge.textContent = '🚀 ENTRY READY';
+        } else if (cmdMode === 'STANDBY') {
+            sigBadge.textContent = '🛡️ STANDBY';
+            sigBadge.className   = 'signal-badge signal-no';
+        } else if (cmdConf >= 80) {
+            sigBadge.textContent = `🚀 ${cmdMode}`;
             sigBadge.className   = 'signal-badge signal-enter';
             if (sigCard) sigCard.classList.add('entry-glow');
-        } else if (signal === 'WAIT') {
-            sigBadge.textContent = '⏳ WAIT';
+        } else if (cmdConf >= 45) {
+            sigBadge.textContent = `⏳ ${cmdMode}`;
             sigBadge.className   = 'signal-badge signal-wait';
         } else {
             sigBadge.textContent = '❌ NO TRADE';
@@ -625,26 +821,19 @@ function updateUI(data) {
         }
     }
 
-    // ── Barra de força do sinal ───────────────────────────────────────────────
-    const strengthEl    = document.getElementById('signalStrength');
-    const strengthBarEl = document.getElementById('signalStrengthBar');
-    if (strengthEl)    strengthEl.textContent = `${scoreHibrido.toFixed(0)}%`;
-    if (strengthBarEl) {
-        strengthBarEl.style.width      = `${scoreHibrido}%`;
-        strengthBarEl.style.background =
-            scoreHibrido >= 80 ? 'linear-gradient(90deg,#00ff88,#00cc6a)' :
-            scoreHibrido >= 50 ? 'linear-gradient(90deg,#ffab00,#ff6d00)' :
-                                 'linear-gradient(90deg,#ff4569,#cc1a42)';
-    }
-
-    // ── Reasons do score ──────────────────────────────────────────────────────
+    // Reasons — só mostra se modo for REVERSAL e tiver reasons do legado
     const reasonsEl = document.getElementById('scoreReasons');
-    if (rev.reasons && rev.reasons.length && reasonsEl) {
-        reasonsEl.innerHTML = rev.reasons.map(([label, on]) => `
-            <div class="score-row">
-                <span class="score-item"><span class="score-dot ${on ? 'dot-on' : 'dot-off'}"></span>${label}</span>
-                <span style="font-size:10px;color:${on ? 'var(--green)' : 'var(--text2)'}">${on ? '✓' : '—'}</span>
-            </div>`).join('');
+    if (reasonsEl) {
+        const rev = data.reversal_score || {};
+        if (cmdMode === 'REVERSAL' && rev.reasons && rev.reasons.length) {
+            reasonsEl.innerHTML = rev.reasons.map(([label, on]) => `
+                <div class="score-row">
+                    <span class="score-item"><span class="score-dot ${on ? 'dot-on' : 'dot-off'}"></span>${label}</span>
+                    <span style="font-size:10px;color:${on ? 'var(--green)' : 'var(--text2)'}">${on ? '✓' : '—'}</span>
+                </div>`).join('');
+        } else {
+            reasonsEl.innerHTML = '';
+        }
     }
 
     // ── Gráfico ───────────────────────────────────────────────────────────────
@@ -749,27 +938,123 @@ function updateStats(stats) {
     setEl('totalTradesVal', total);
 }
 
+
+
 async function fetchState() {
     try {
-        const [stateRes, histRes, statsRes] = await Promise.all([
+        // 1. Adicionamos o /api/balance na lista de chamadas simultâneas
+        const [stateRes, histRes, statsRes, balanceRes] = await Promise.all([
             fetch(`${API}/api/state`),
             fetch(`${API}/api/history`),
             fetch(`${API}/api/stats`),
+            fetch(`${API}/api/balance`), // Nova chamada isolada
         ]);
-        const state   = await stateRes.json();
+        
+        const state = await stateRes.json();
+        const balanceData = await balanceRes.json(); // Lemos o resultado do saldo
+        
+        // --- INÍCIO DA LÓGICA DE SEGURANÇA ---
+        if (state.api_configured === false) {
+            const tabApi = document.getElementById('tab-api');
+            if (tabApi && !tabApi.classList.contains('active-content')) {
+                switchTab({ currentTarget: document.querySelector('.tab-btn') }, 'tab-api');
+            }
+
+            const jaFoiAvisado = sessionStorage.getItem('api_aviso_exibido');
+            const modal = document.getElementById('feedbackModal');
+            if (modal && modal.style.display !== 'flex' && !jaFoiAvisado) {
+                document.getElementById('feedbackTitle').innerText = "CONFIGURAÇÃO NECESSÁRIA";
+                document.getElementById('feedbackMessage').innerText = "Você não possui credenciais de API registradas. Configure sua API para começar a operar.";
+                modal.style.display = 'flex';
+                sessionStorage.setItem('api_aviso_exibido', 'true');
+            }
+            return; 
+        }
+        
+        sessionStorage.removeItem('api_aviso_exibido');
+        // --- FIM DA LÓGICA DE SEGURANÇA ---
+
         const histArr = await histRes.json();
-        const stats   = await statsRes.json();
+        const stats = await statsRes.json();
+        
         window._lastStats = stats;
-        window._lastState   = state;
+        window._lastState = state;
         window._lastHistory = Array.isArray(histArr) ? histArr : [];
+        
+        // Atualiza saldo ANTES de updateUI para que hBalance seja preenchido corretamente
+        if (balanceData && balanceData.balance != null) {
+            window._lastBalance = parseFloat(balanceData.balance);
+        }
+
         updateUI(state);
         updateStats(stats);
         updateHistory(window._lastHistory);
+        
         const histTab = document.getElementById('tab-history');
         if (histTab && histTab.classList.contains('active-content')) buildPnlChart(window._lastHistory);
+        
         if (window.candles.length && window.candleSeries)
             window.candleSeries.setMarkers(buildMarkers(window._lastHistory, window.candles));
+            
     } catch(e) { console.warn('Erro API:', e); }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 🔬 ATUALIZAÇÃO MTF
+// ══════════════════════════════════════════════════════════════════════════════
+async function fetchMtf() {
+    try {
+        const res = await fetch(`${API}/api/mtf`);
+        const data = await res.json();
+
+        // REMOVEMOS A TRAVA DO STALE AQUI.
+        // Mesmo que stale seja true, vamos preencher os campos.
+
+        const updateField = (id, val, fix = 2) => {
+            const el = document.getElementById(id);
+            if (el) el.innerText = parseFloat(val).toFixed(fix);
+        };
+
+        // Preenchendo os campos do layout MTF existentes
+        updateField('mtf_h1_ema50', data.h1_ema50);
+        updateField('mtf_h1_ema200', data.h1_ema200);
+        updateField('mtf_h1_rsi', data.h1_rsi);
+        updateField('mtf_h1_slope', data.h1_slope);
+        updateField('mtf_m15_ema20', data.m15_ema20);
+        updateField('mtf_m15_ema50', data.m15_ema50);
+        updateField('mtf_m15_slope', data.m15_slope);
+
+        // Opcional: tirar o texto de "Aguardando..."
+        const statusEl = document.getElementById('mtf_status');
+        if (statusEl) statusEl.innerText = "Dados Atualizados";
+
+        // ---------- COMANDANTE ----------
+        // O modo agora é determinado pelo Comandante v2 no bot e enviado
+        // via /api/state → data.comandante. O fetchMtf só atualiza os
+        // indicadores MTF brutos (EMA, RSI, slope).
+        // O updateUI cuida do card do modo dinamicamente.
+
+        const h1Ok    = !!data.h1_ok;
+        const m15Ok   = !!data.m15_ok;
+        const h1Ema50  = data.h1_ema50  ?? 0;
+        const h1Ema200 = data.h1_ema200 ?? 0;
+        const m15Ema20 = data.m15_ema20 ?? 0;
+        const m15Ema50 = data.m15_ema50 ?? 0;
+        const h1Rsi    = data.h1_rsi    ?? 0;
+        const h1Slope  = data.h1_slope  ?? 0;
+
+        // Atualiza campos MTF brutos no painel do Comandante
+        const cmdMacroEl = document.getElementById('cmdMacro');
+        if (cmdMacroEl) cmdMacroEl.textContent = h1Ema50 > h1Ema200 ? "SIM" : "NAO";
+        const cmdRsiEl = document.getElementById('cmdRsi');
+        if (cmdRsiEl) cmdRsiEl.textContent = h1Rsi.toFixed(1);
+        const cmdForcaEl = document.getElementById('cmdForca');
+        if (cmdForcaEl) cmdForcaEl.textContent = m15Ema20 > m15Ema50 ? "SIM" : "NAO";
+        const cmdSlopeEl = document.getElementById('cmdSlope');
+        if (cmdSlopeEl) cmdSlopeEl.textContent = h1Slope.toFixed(2);
+    } catch (e) {
+        console.error("Erro ao buscar dados MTF:", e);
+    }
 }
 
 // ============================================================================
@@ -779,6 +1064,14 @@ async function saveAPICredentials() {
     const exchange  = document.getElementById('cfg_exchange')?.value;
     const apiKey    = document.getElementById('apiKey')?.value.trim();
     const apiSecret = document.getElementById('apiSecret')?.value.trim();
+    // Campo de código 2FA — obrigatório quando o usuário tem 2FA ativo
+    // (controlado por loadApiCredentials, que mostra/esconde a linha).
+    // Tenta o campo desktop primeiro, depois o mobile.
+    const totpToken = (
+        document.getElementById('apiSaveTotp')?.value.trim()
+        || document.getElementById('mb-apiSaveTotp')?.value.trim()
+        || ''
+    );
 
     // Substituímos o alert nativo pelo seu modal padronizado
     if (!apiKey || !apiSecret) { 
@@ -791,15 +1084,24 @@ async function saveAPICredentials() {
         const res  = await fetch(`${API}/api/credentials`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
-            body: JSON.stringify({ exchange, api_key: apiKey, secret_key: apiSecret }),
+            body: JSON.stringify({
+                exchange, api_key: apiKey, secret_key: apiSecret, totp_token: totpToken,
+            }),
         });
         const data = await res.json();
         
         // Sucesso ou Erro vindo do servidor
         if (data.ok) {
             showFeedback("Sucesso", "✅ " + data.message, "var(--green)");
+            // Limpa o campo de código após uso — TOTP é de uso único
+            const t1 = document.getElementById('apiSaveTotp');
+            const t2 = document.getElementById('mb-apiSaveTotp');
+            if (t1) t1.value = '';
+            if (t2) t2.value = '';
+        } else if (res.status === 401) {
+            showFeedback("2FA necessário", "❌ " + (data.error || "Código 2FA inválido ou ausente."), "var(--red)");
         } else {
-            showFeedback("Erro na API", "❌ " + (data.message || "Erro ao salvar credenciais."), "var(--red)");
+            showFeedback("Erro na API", "❌ " + (data.message || data.error || "Erro ao salvar credenciais."), "var(--red)");
         }
     } catch(e) { 
         // Erro de rede ou servidor
@@ -830,14 +1132,23 @@ async function loadApiCredentials() {
     try {
         const res  = await fetch(`${API}/api/credentials`);
         const data = await res.json();
-        // BUG CORRIGIDO: servidor refatorado retorna api_key_preview (não a chave completa).
-        // Exibimos o preview nos campos para o usuário saber que já existe uma chave salva.
+        // SEGURANÇA: servidor não retorna mais nenhum trecho da chave real
+        // (api_key_preview/secret_key_preview foram removidos — mesmo 4
+        // caracteres reduzem a entropia de uma API key). Mostramos apenas
+        // um indicador genérico de que já existe uma chave salva.
         const keyEl  = document.getElementById('apiKey');
         const secEl  = document.getElementById('apiSecret');
         const exchEl = document.getElementById('cfg_exchange');
-        if (data.has_api_key    && keyEl)  keyEl.placeholder  = data.api_key_preview    || '****';
-        if (data.has_secret_key && secEl)  secEl.placeholder  = data.secret_key_preview || '****';
+        if (data.has_api_key    && keyEl)  keyEl.placeholder  = '•••••••••••••• (chave salva)';
+        if (data.has_secret_key && secEl)  secEl.placeholder  = '•••••••••••••• (chave salva)';
         if (exchEl) exchEl.value = data.exchange || 'coinex';
+
+        // Mostra o campo de código 2FA apenas se o usuário já tem 2FA ativo
+        // — backend só exige o token nesse caso (mesma regra do login).
+        const totpRow   = document.getElementById('apiTotpRow');
+        const totpRowMb = document.getElementById('mb-apiTotpRow');
+        if (totpRow)   totpRow.style.display   = data.has_2fa ? 'block' : 'none';
+        if (totpRowMb) totpRowMb.style.display = data.has_2fa ? 'block' : 'none';
     } catch(e) { console.warn('Nenhuma chave configurada ainda.'); }
 }
 
@@ -975,11 +1286,101 @@ function _applyBotStatus(enabled) {
         btn.classList.toggle('off', !isOn);
     }
 }
+// ============================================================================
+// FEEDBACK MODAL
+// ============================================================================
+function showFeedback(titulo, mensagem, cor) {
+    cor = cor || 'var(--cyan)';
+    const modal = document.getElementById('feedbackModal');
+    if (!modal) return;
+    const titleEl = document.getElementById('feedbackTitle');
+    const msgEl   = document.getElementById('feedbackMessage');
+    if (titleEl) titleEl.innerText = titulo;
+    if (msgEl)   msgEl.innerText   = mensagem;
+    const content = modal.querySelector('.modal-content-cyber');
+    if (content) content.style.borderColor = cor;
+    modal.style.display        = 'flex';
+    modal.style.justifyContent = 'center';
+    modal.style.alignItems     = 'center';
+}
 
+function closeFeedback() {
+    const modal = document.getElementById('feedbackModal');
+    if (modal) modal.style.display = 'none';
+}
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 📋 TERMINAL — tail do bot.log renderizado no mini terminal cyberpunk
+// ══════════════════════════════════════════════════════════════════════════════
+let _termLastLine = null;  // evita re-render se não mudou
+
+function _classifyLine(raw) {
+    if (/ERROR|ERRO|❌|💥/.test(raw))       return 'err';
+    if (/WARNING|WARN|⚠/.test(raw))          return 'warn';
+    if (/COMPRA|BUY|✅|💰|🎯/.test(raw))     return 'ok';
+    if (/Modo Comandante|PUMP|REVERSAL|BREAKOUT|STANDBY|🤖/.test(raw)) return 'mode';
+    return 'info';
+}
+
+// SEGURANÇA: qualquer texto vindo do log (ex: username digitado por alguém
+// numa tentativa de login) pode conter HTML/JS. Como _renderLine() monta
+// innerHTML, escapamos aqui para impedir XSS armazenado via terminal de logs.
+function _escapeHtml(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function _renderLine(raw) {
+    // extrai timestamp do formato "2026-06-09 19:05:08 [INFO] bot-v6-eth: mensagem"
+    const m   = raw.match(/^(\d{4}-\d{2}-\d{2}\s[\d:]+)\s\[\w+\]\s[^:]+:\s(.+)$/);
+    const ts  = m ? m[1].slice(11) : ''  // só HH:MM:SS
+    const msg = m ? m[2] : raw;
+    const cls = _classifyLine(raw);
+    // limpa emojis de log que não renderizam bem em mono
+    const clean = msg
+        .replace(/[\u{1F300}-\u{1FAFF}]/gu, '')
+        .replace(/✅|❌|⚠️|💰|🤖|🔍|😴|🛡️|🟡|🎯|💥/g, '')
+        .trim();
+    const safeTs    = _escapeHtml(ts);
+    const safeClean = _escapeHtml(clean);
+    return `<div class="term-line">` +
+        (safeTs ? `<span class="term-ts">${safeTs}</span>` : '') +
+        `<span class="term-${cls}">${safeClean}</span></div>`;
+}
+
+async function fetchLogs() {
+    const body = document.getElementById('terminalBody');
+    if (!body) return;
+    try {
+        const res  = await fetch(`${API}/api/logs?n=40`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const lines = data.lines || [];
+        if (!lines.length) return;
+        const lastLine = lines[lines.length - 1];
+        if (lastLine === _termLastLine) return;  // sem mudança
+        _termLastLine = lastLine;
+        const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
+        body.innerHTML = lines.map(_renderLine).join('') +
+            '<div class="term-line"><span class="term-cursor"></span></div>';
+        if (atBottom) body.scrollTop = body.scrollHeight;
+    } catch(e) {
+        console.warn('Terminal logs falhou:', e);
+    }
+}
+
+// ============================================================================
+// DOMContentLoaded — ÚNICO — só listeners e inits aqui
+// ============================================================================
 document.addEventListener('DOMContentLoaded', () => {
-    console.log("Sistema carregando...");
+    console.log("AmtechBot carregando...");
 
-    // 1. LÓGICA DAS ABAS
+    // ── Abas ─────────────────────────────────────────────────────────────────
     const nav = document.getElementById('tabsNav');
     if (nav) {
         nav.addEventListener('click', (event) => {
@@ -991,18 +1392,17 @@ document.addEventListener('DOMContentLoaded', () => {
             document.querySelectorAll('.tab-content').forEach(content => {
                 content.style.display = content.id === targetId ? 'block' : 'none';
             });
-            // Desenha o gráfico PnL ao abrir a aba histórico
             if (targetId === 'tab-history' && window._lastHistory) {
                 buildPnlChart(window._lastHistory);
             }
         });
     }
 
-    // API SETTINGS
+    // ── API Credentials ───────────────────────────────────────────────────────
     document.getElementById('btnSalvarApi')?.addEventListener('click', saveAPICredentials);
     document.getElementById('btnTestarApi')?.addEventListener('click', testConnection);
 
-    // Sliders — atualiza label ao mover
+    // ── Sliders ───────────────────────────────────────────────────────────────
     [
         { slider: 's_stop',      key: 'stop'      },
         { slider: 's_trail_min', key: 'trail_min' },
@@ -1015,185 +1415,72 @@ document.addEventListener('DOMContentLoaded', () => {
         if (el) el.addEventListener('input', () => syncSlider(key, el.value));
     });
 
-    // Botão salvar config
+    // ── Config / Bot ──────────────────────────────────────────────────────────
     document.getElementById('btnSaveConfig')?.addEventListener('click', saveConfig);
-
-    // Bot toggle
     document.getElementById('btn-bot-toggle')?.addEventListener('click', toggleBot);
 
-window.showFeedback = function(titulo, mensagem, cor) {
-    const modal = document.getElementById('feedbackModal');
-    if (!modal) return;
+    // ── Modal Feedback ────────────────────────────────────────────────────────
+    document.getElementById('btnFecharFeedback')?.addEventListener('click', () => {
+        closeFeedback();
+        modalJaExibido = false;
+    });
+    document.getElementById('btnConfirmarLogout')?.addEventListener('click', () => {
+        closeFeedback();
+        modalJaExibido = false;
+    });
 
-    document.getElementById('feedbackTitle').innerText = titulo;
-    document.getElementById('feedbackMessage').innerText = mensagem;
-    
-    const content = modal.querySelector('.modal-content-cyber');
-    if (content) content.style.borderColor = cor;
-    
-    modal.style.display = 'flex'; 
-    modal.style.justifyContent = 'center';
-    modal.style.alignItems = 'center';
-};
-
-// Vincula os botões do modal apenas uma vez
-
-// ============================================================================
-// BOT STATUS — Liga/desliga o bot do usuário logado
-// ============================================================================
-async function loadBotStatus() {
-    try {
-        const res  = await fetch('/get_bot_status');
-        const data = await res.json();
-        _applyBotStatus(data.bot_enabled);
-    } catch(e) {
-        console.warn('Erro ao carregar status do bot:', e);
-    }
-}
-
-async function toggleBot() {
-    const btn = document.getElementById('btn-bot-toggle');
-    const isEnabled = btn?.dataset.enabled === '1';
-    const newStatus = isEnabled ? 0 : 1;
-
-    const csrf = document.getElementById('csrf_token')?.value || '';
-    try {
-        const res  = await fetch('/toggle_bot', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
-            body: JSON.stringify({ status: newStatus }),
-        });
-        const data = await res.json();
-        if (data.bot_enabled !== undefined) {
-            _applyBotStatus(data.bot_enabled);
-        }
-    } catch(e) {
-        console.warn('Erro ao alternar bot:', e);
-    }
-}
-
-function _applyBotStatus(enabled) {
-    const btn = document.getElementById('btn-bot-toggle');
-    const isOn = Boolean(enabled);
-
-    if (btn) {
-        btn.dataset.enabled = isOn ? '1' : '0';
-        btn.textContent     = isOn ? '🟥 PARAR BOT' : '⬛ INICIAR BOT';
-        btn.classList.toggle('on',  isOn);
-        btn.classList.toggle('off', !isOn);
-    }
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-    const btnFechar = document.getElementById('btnFecharFeedback');
-    const btnConfirmar = document.getElementById('btnConfirmarLogout');
-
-    if (btnFechar) {
-        btnFechar.addEventListener('click', () => {
-            document.getElementById('feedbackModal').style.display = 'none';
-        });
-    }
-
-    if (btnConfirmar) {
-        btnConfirmar.addEventListener('click', () => {
-            // Fecha o modal ao clicar em confirmar
-            document.getElementById('feedbackModal').style.display = 'none';
-        });
-    }
-});
-
-/**
- * Função para fechar o feedback
- */
-function closeFeedback() {
-    const modal = document.getElementById('feedbackModal');
-    if (modal) {
-        modal.style.display = 'none'; // Esconde totalmente
-    }
-}
-   
-// 3. 2FA - ATIVAR (Versão Corrigida)
-    const btnAtivar2fa = document.getElementById('btnAtivar2fa');
-    if (btnAtivar2fa) {
-        btnAtivar2fa.addEventListener('click', async () => {
-            const csrf = document.getElementById('csrf_token')?.value || '';
-            try {
-                const res = await fetch('/auth/setup-2fa', { 
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf }
-                });
-                
-                if (!res.ok) throw new Error("Erro setup");
-                
-                const data = await res.json();
-                const qrDiv = document.getElementById("qrCodeContainer");
-                
-                if (qrDiv) { 
-                    qrDiv.innerHTML = ""; 
-                    new QRCode(qrDiv, data.uri); 
-                }
-                
-                document.getElementById('modal2fa').style.display = 'flex';
-                window.tempSecret = data.secret;
-            } catch (e) { 
-                // AQUI A MUDANÇA: Substituímos o alert() pelo nosso modal
-                showFeedback("Erro", "Falha ao iniciar o 2FA. Tente novamente."); 
-            }
-        });
-    }
-
-    // 4. 2FA - CONFIRMAR
-// 4. 2FA - CONFIRMAR (Versão Final com o Feedback Bonito)
-    const btnConfirmar = document.getElementById('btnConfirmar2fa');
-    if (btnConfirmar) {
-        btnConfirmar.addEventListener('click', async () => {
-            const code = document.getElementById('confirmCode2fa').value;
-            const csrf = document.getElementById('csrf_token')?.value || '';
-            try {
-                const res = await fetch('/auth/confirm-2fa', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
-                    body: JSON.stringify({ secret: window.tempSecret, code: code })
-                });
-                const result = await res.json();
-                
-                // Fecha o modal do 2FA primeiro
-                document.getElementById('modal2fa').style.display = 'none';
-                
-                if (result.ok) { 
-                    showFeedback("Sucesso!", "2FA ATIVADO COM SUCESSO!");
-                    setTimeout(() => location.reload(), 2000); // Recarrega depois de 2 segundos
-                } else { 
-                    showFeedback("Erro", "Código inválido, cupinxa!"); 
-                }
-            } catch (e) { 
-                showFeedback("Erro", "Falha na comunicação com o servidor."); 
-            }
-        });
-    }
-
-document.getElementById('btnFecharFeedback')?.addEventListener('click', () => {
-    document.getElementById('feedbackModal').style.display = 'none';
-});
-
-document.getElementById('btnConfirmarLogout')?.addEventListener('click', () => {
-    document.getElementById('feedbackModal').style.display = 'none';
-});
-
-document.getElementById('logoutBtn')?.addEventListener('click', () => {
-        window.location.href = '/auth/logout';
-});
-
-
-
-
-    // Botão cancelar do modal 2FA
+    // ── Modal 2FA ─────────────────────────────────────────────────────────────
     document.getElementById('btnCancelarModal')?.addEventListener('click', () => {
         document.getElementById('modal2fa').style.display = 'none';
         document.getElementById('confirmCode2fa').value = '';
     });
 
-    // 6. DEMAIS FUNÇÕES DO DASHBOARD (Mantenha o que você tinha)
+    document.getElementById('btnAtivar2fa')?.addEventListener('click', async () => {
+        const csrf = document.getElementById('csrf_token')?.value || '';
+        try {
+            const res = await fetch('/auth/setup-2fa', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf }
+            });
+            if (!res.ok) throw new Error("Erro setup");
+            const data = await res.json();
+            const qrDiv = document.getElementById("qrCodeContainer");
+            if (qrDiv) { qrDiv.innerHTML = ""; new QRCode(qrDiv, data.uri); }
+            document.getElementById('modal2fa').style.display = 'flex';
+            window.tempSecret = data.secret;
+        } catch (e) {
+            showFeedback("Erro", "Falha ao iniciar o 2FA. Tente novamente.", "var(--red)");
+        }
+    });
+
+    document.getElementById('btnConfirmar2fa')?.addEventListener('click', async () => {
+        const code = document.getElementById('confirmCode2fa').value;
+        const csrf = document.getElementById('csrf_token')?.value || '';
+        try {
+            const res = await fetch('/auth/confirm-2fa', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
+                body: JSON.stringify({ secret: window.tempSecret, code: code })
+            });
+            const result = await res.json();
+            document.getElementById('modal2fa').style.display = 'none';
+            if (result.ok) {
+                showFeedback("Sucesso!", "2FA ATIVADO COM SUCESSO!", "var(--green)");
+                setTimeout(() => location.reload(), 2000);
+            } else {
+                showFeedback("Erro", "Código inválido.", "var(--red)");
+            }
+        } catch (e) {
+            showFeedback("Erro", "Falha na comunicação com o servidor.", "var(--red)");
+        }
+    });
+
+    // ── Logout ────────────────────────────────────────────────────────────────
+    document.getElementById('logoutBtn')?.addEventListener('click', () => {
+        window.location.href = '/auth/logout';
+    });
+
+    // ── Boot ──────────────────────────────────────────────────────────────────
     setTimeout(initChart, 300);
     loadConfig();
     loadApiCredentials();
@@ -1201,5 +1488,8 @@ document.getElementById('logoutBtn')?.addEventListener('click', () => {
     fetchMarketBar();
     loadBotStatus();
     setInterval(fetchState, 3000);
+    setInterval(fetchMtf, 5000);
     setInterval(fetchMarketBar, 15000);
+    fetchLogs();
+    setInterval(fetchLogs, 5000);
 });

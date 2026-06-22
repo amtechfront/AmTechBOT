@@ -106,6 +106,75 @@ def calc_macd(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# ADX — Average Directional Index
+# ──────────────────────────────────────────────────────────────────────────────
+def calc_adx(candles: list[dict], period: int = 14) -> Optional[float]:
+    """
+    Recebe lista de candles com chaves 'h', 'l', 'c'.
+    Retorna o ADX do último candle ou None se dados insuficientes.
+
+    Espelha o cálculo usado no bot (_calc_adx em bot_v6.py), mas em Python
+    puro para manter o padrão deste módulo (sem dependência de pandas).
+    Usa suavização Wilder (EMA com alpha=1/period) para TR, +DM e -DM.
+    """
+    if len(candles) < period * 2:
+        return None
+
+    highs  = [c["h"] for c in candles]
+    lows   = [c["l"] for c in candles]
+    closes = [c["c"] for c in candles]
+
+    trs, plus_dms, minus_dms = [], [], []
+    for i in range(1, len(candles)):
+        high, low, prev_close = highs[i], lows[i], closes[i - 1]
+        tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
+        trs.append(tr)
+
+        up_move   = highs[i] - highs[i - 1]
+        down_move = lows[i - 1] - lows[i]
+        plus_dm  = up_move   if (up_move > down_move and up_move > 0)   else 0.0
+        minus_dm = down_move if (down_move > up_move and down_move > 0) else 0.0
+        plus_dms.append(plus_dm)
+        minus_dms.append(minus_dm)
+
+    def _wilder_smooth(values: list[float], period: int) -> list[float]:
+        """EMA de Wilder: alpha = 1/period, seed = média simples dos primeiros 'period'."""
+        if len(values) < period:
+            return []
+        smoothed = [sum(values[:period]) / period]
+        for v in values[period:]:
+            smoothed.append((smoothed[-1] * (period - 1) + v) / period)
+        return smoothed
+
+    atr_s      = _wilder_smooth(trs,       period)
+    plus_di_s  = _wilder_smooth(plus_dms,  period)
+    minus_di_s = _wilder_smooth(minus_dms, period)
+
+    if not atr_s or not plus_di_s or not minus_di_s:
+        return None
+
+    n = min(len(atr_s), len(plus_di_s), len(minus_di_s))
+    atr_s, plus_di_s, minus_di_s = atr_s[-n:], plus_di_s[-n:], minus_di_s[-n:]
+
+    dx_values = []
+    for atr_v, pdm_v, mdm_v in zip(atr_s, plus_di_s, minus_di_s):
+        if atr_v == 0:
+            dx_values.append(0.0)
+            continue
+        pdi = 100 * pdm_v / atr_v
+        mdi = 100 * mdm_v / atr_v
+        denom = pdi + mdi
+        dx = 100 * abs(pdi - mdi) / denom if denom > 0 else 0.0
+        dx_values.append(dx)
+
+    adx_s = _wilder_smooth(dx_values, period)
+    if not adx_s:
+        return None
+
+    return round(adx_s[-1], 2)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Score de Reversão (lógica do bot de reversão)
 # ──────────────────────────────────────────────────────────────────────────────
 def calc_score_reversal(candles: list[dict]) -> tuple[int, list[tuple[str, bool]]]:
@@ -128,6 +197,7 @@ def calc_score_reversal(candles: list[dict]) -> tuple[int, list[tuple[str, bool]
     vol_avg         = sum(volumes[-20:]) / min(20, len(volumes))
 
     score, reasons = 0, []
+    
 
     # 1. RSI sobrevendido ou saindo de sobrevenda
     rsi_ok = bool(
@@ -162,4 +232,4 @@ def calc_score_reversal(candles: list[dict]) -> tuple[int, list[tuple[str, bool]
         score += 1
     reasons.append(("Volume baixo (capitulação)", vol_ok))
 
-    return score, reasons
+    return score * 20, reasons 

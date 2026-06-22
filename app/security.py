@@ -223,12 +223,13 @@ def is_market_safe(
 
     def _audit() -> str:
         """Linha de auditoria padronizada para todos os bloqueios."""
+        def _f(v, fmt): return format(v, fmt) if v is not None else "N/A"
         return (
-            f"[AUDIT] EMA20={ema20:.2f if ema20 else 'N/A'} "
-            f"EMA50={ema50:.2f if ema50 else 'N/A'} "
-            f"RSI={rsi:.1f if rsi else 'N/A'} "
-            f"ATR%={atr_pct:.2f if atr_pct else 'N/A'} "
-            f"EMA200={ema200:.2f if ema200 else 'N/A'} "
+            f"[AUDIT] EMA20={_f(ema20, '.2f')} "
+            f"EMA50={_f(ema50, '.2f')} "
+            f"RSI={_f(rsi, '.1f')} "
+            f"ATR%={_f(atr_pct, '.2f')} "
+            f"EMA200={_f(ema200, '.2f')} "
             f"mode={mode} cooldown_stop={after_stop_cooldown}"
         )
 
@@ -237,12 +238,13 @@ def is_market_safe(
         return False, f"Preço inválido ou zero. {_audit()}"
 
     # ── 2. Filtro de tendência: não compra abaixo da EMA200 ───────────────────
-    # Margem de 0.5% para evitar falsos negativos em toque na EMA200
+
+
     if ema200 and price < ema200 * 0.995:
-        return False, (
-            f"Preço (${price:.2f}) abaixo da EMA200 (${ema200:.2f}). "
-            f"Tendência de baixa de longo prazo. {_audit()}"
-        )
+        if mode == "PUMP" and price > ema200 * 0.980:
+            pass # PUMP permite uma leve correção
+        else:
+            return False, f"Preço (${price:.2f}) abaixo da EMA200 (${ema200:.2f}). {_audit()}"
 
     # ── 3. Filtro de tendência de curto prazo: EMA20 < EMA50 ─────────────────
     # NOVO v6.5: em reversões, não entramos se EMA20 ainda está abaixo da EMA50.
@@ -272,8 +274,9 @@ def is_market_safe(
             )
 
     # ── 5. Filtro de volatilidade excessiva ───────────────────────────────────
-    # ATR > 3% = mercado em pânico/pump extremo, ruído incontrolável
-    atr_max = float(cfg.get("atr_max_pct", 3.0))
+    # ATR > 3% = mercado em pânico/ruído incontrolável (REVERSAL/BREAKOUT)
+    # PUMP permite até 5%: alta volatilidade é esperada e desejada no momentum
+    atr_max = float(cfg.get("atr_max_pct", 5.0 if mode == "PUMP" else 3.0))
     if atr_pct and atr_pct > atr_max:
         return False, (
             f"Volatilidade excessiva: ATR={atr_pct:.2f}% > limite {atr_max:.1f}%. "
@@ -291,10 +294,13 @@ def is_market_safe(
     # ── 7. Filtro de compressão de EMAs (REMOVIDO da lógica geral) ───────────
     # Este filtro foi incorporado no item 3 (EMA20 < EMA50) com lógica mais
     # precisa. Mantemos apenas como reforço extra para PUMP mode:
-    if mode == "PUMP" and ema20 and ema50 and ema20 < ema50 * 0.985:
+    # Filtro 7: para PUMP, só bloqueia se EMA20 estiver >3% abaixo da EMA50
+    # (alinhado com is_market_trending_up pump_mode=True no bot — que aceita
+    # momentum forte mesmo sem cruzamento de EMAs)
+    if mode == "PUMP" and ema20 and ema50 and ema20 < ema50 * 0.970:
         return False, (
-            f"EMA20 (${ema20:.2f}) muito abaixo da EMA50 (${ema50:.2f}) "
-            f"mesmo para PUMP — momentum de queda ativo. {_audit()}"
+            f"EMA20 (${ema20:.2f}) >3% abaixo da EMA50 (${ema50:.2f}) "
+            f"— queda estrutural ativa, PUMP bloqueado. {_audit()}"
         )
 
     return True, "OK"

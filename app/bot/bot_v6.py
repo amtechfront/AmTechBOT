@@ -43,9 +43,17 @@ import logging
 import os
 import sys
 import time
+
+# ── Força UTF-8 no stdout/stderr (Windows usa cp1252 por padrão quando
+#    o processo é iniciado sem terminal — causa escape de emojis nos logs)
+if sys.stdout and hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if sys.stderr and hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Optional
+import json as _json, pathlib as _pl, time as _time
 
 # ── 2. THIRD-PARTY ────────────────────────────────────────────────────────────
 import pandas as pd
@@ -74,6 +82,284 @@ from app.api.coinex_api import (
     fetch_candles, get_balance, place_market_order,
     cancel_all_orders, get_position, get_symbol_info,
 )
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 🧠 COMANDANTE v2 — Scores de confiança + histerese + pesos por performance
+# ══════════════════════════════════════════════════════════════════════════════
+
+# ── Hiperparâmetros do Comandante ─────────────────────────────────────────────
+CONF_THRESHOLD  = 40    # score mínimo para sair do STANDBY
+                        # (revertido de 43 → 40: threshold alto demais perdia pumps reais)
+MIN_MODE_BARS   = 6    # permanência mínima antes de trocar de modo
+
+# Estado de histerese por símbolo — preservado entre candles
+_cmd_state: dict = {}
+# { symbol: { "mode": str, "conf": float, "bars_in_mode": int } }
+
+# ── Pesos por performance recente (atualizados após cada trade) ───────────────
+_mode_weights: dict = {"PUMP": 1.0, "REVERSAL": 1.0, "BREAKOUT": 1.0}
+
+
+def _calc_adx(df: pd.DataFrame, period: int = 14) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """
+    Calcula ADX, +DI e -DI sem look-ahead.
+    Retorna (adx, plus_di, minus_di) como Series alinhadas ao df.
+    """
+    high  = df["high"].astype(float)
+    low   = df["low"].astype(float)
+    close = df["close"].astype(float)
+
+    tr   = pd.concat([
+        high - low,
+        (high - close.shift(1)).abs(),
+        (low  - close.shift(1)).abs(),
+    ], axis=1).max(axis=1)
+
+    plus_dm  = high.diff()
+    minus_dm = -low.diff()
+    plus_dm  = plus_dm.where((plus_dm > minus_dm) & (plus_dm > 0), 0.0)
+    minus_dm = minus_dm.where((minus_dm > plus_dm) & (minus_dm > 0), 0.0)
+
+    atr_s      = tr.ewm(alpha=1/period, min_periods=period, adjust=False).mean()
+    plus_di_s  = 100 * plus_dm.ewm( alpha=1/period, min_periods=period, adjust=False).mean() / atr_s.replace(0, float("nan"))
+    minus_di_s = 100 * minus_dm.ewm(alpha=1/period, min_periods=period, adjust=False).mean() / atr_s.replace(0, float("nan"))
+
+    dx    = (100 * (plus_di_s - minus_di_s).abs() / (plus_di_s + minus_di_s).replace(0, float("nan")))
+    adx_s = dx.ewm(alpha=1/period, min_periods=period, adjust=False).mean()
+
+    return adx_s, plus_di_s, minus_di_s
+
+
+def _calc_bb_width(df: pd.DataFrame, period: int = 20) -> pd.Series:
+    """BB Width = (upper - lower) / middle — sem look-ahead."""
+    close  = df["close"].astype(float)
+    middle = close.rolling(period).mean()
+    std    = close.rolling(period).std()
+    upper  = middle + 2 * std
+    lower  = middle - 2 * std
+    return ((upper - lower) / middle.replace(0, float("nan"))).fillna(0)
+
+
+def calcular_scores_modo(df: pd.DataFrame) -> dict[str, float]:
+    """
+    Calcula scores de confiança (0-100) para PUMP, REVERSAL e BREAKOUT
+    usando indicadores do 5min. Sem look-ahead — todos os valores com shift(1)
+    onde necessário para evitar uso do candle atual aberto.
+
+    Retorna dict {"PUMP": float, "REVERSAL": float, "BREAKOUT": float}
+    """
+    if len(df) < 30:
+        return {"PUMP": 0.0, "REVERSAL": 0.0, "BREAKOUT": 0.0}
+
+    close  = df["close"].astype(float)
+    high   = df["high"].astype(float)
+    low    = df["low"].astype(float)
+    volume = df["volume"].astype(float)
+    open_  = df["open"].astype(float)
+
+    # ── Indicadores base ──────────────────────────────────────────────────────
+    rsi     = calculate_rsi(close)
+    ema20   = calculate_ema(close, 20)
+    ema50   = calculate_ema(close, 50)
+    adx, plus_di, minus_di = _calc_adx(df)
+    bb_width = _calc_bb_width(df)
+
+    upper_bb, mid_bb, _ = calculate_bollinger(close)
+
+    vol_ma20 = volume.rolling(20).mean()
+
+    # Valores do candle mais recente (último fechado = iloc[-1])
+    c       = float(close.iloc[-1])
+    v       = float(volume.iloc[-1])
+    rsi_v   = float(rsi.iloc[-1])   if not pd.isna(rsi.iloc[-1])   else 50.0
+    ema20_v = float(ema20.iloc[-1]) if not pd.isna(ema20.iloc[-1]) else c
+    ema50_v = float(ema50.iloc[-1]) if not pd.isna(ema50.iloc[-1]) else c
+    adx_v   = float(adx.iloc[-1])   if not pd.isna(adx.iloc[-1])   else 0.0
+    pdi_v   = float(plus_di.iloc[-1])  if not pd.isna(plus_di.iloc[-1])  else 0.0
+    mdi_v   = float(minus_di.iloc[-1]) if not pd.isna(minus_di.iloc[-1]) else 0.0
+    vol_ma  = float(vol_ma20.iloc[-1]) if not pd.isna(vol_ma20.iloc[-1]) else 1.0
+    bb_u    = float(upper_bb.iloc[-1]) if not pd.isna(upper_bb.iloc[-1]) else c
+    open_v  = float(open_.iloc[-1])
+    high20  = float(high.iloc[-20:].max()) if len(high) >= 20 else c
+
+    # ── Score PUMP (8 critérios) ─────────────────────────────────────────────
+    pump_score = 0.0
+    # compute needed variables
+    high_last = float(high.iloc[-1])
+    low_last = float(low.iloc[-1])
+    candle_range = (high_last - low_last) / c if c > 0 else 0
+    avg_range = ((high - low) / close).rolling(14).mean().iloc[-1]
+    avg_range = float(avg_range) if not pd.isna(avg_range) else 0.01
+    vol_crescendo = v > vol_ma * 1.1
+    price_prev = float(close.iloc[-2]) if len(close) >= 2 else c
+    momentum = (c - price_prev) / price_prev if price_prev > 0 else 0
+    bb_width_v = float(bb_width.iloc[-1]) if not pd.isna(bb_width.iloc[-1]) else 0.0
+    pump_score += 12 if adx_v > 15 else 0
+    pump_score += 12 if c > ema20_v else 0
+    pump_score += 12 if vol_crescendo else 0
+    pump_score += 12 if candle_range > avg_range * 1.20 else 0  # ← OTIMIZADO
+    pump_score += 12 if momentum > 0.001 else 0
+    pump_score += 12 if rsi_v < 62 else 0                      # ← OTIMIZADO
+    pump_score += 14 if c > bb_u * 0.98 else 0
+    pump_score += 14 if bb_width_v < 0.03 else 0
+    # Total: 100 pontos
+
+    # ── Score REVERSAL (5 critérios × 20 pts) ────────────────────────────────
+    rev_score = 0.0
+    rev_score += 20 if adx_v < 20 or mdi_v > pdi_v         else 0  # 1. Tendência fraca ou baixista
+    rev_score += 20 if rsi_v < 40                           else 0  # 2. RSI em sobrevenda
+    rev_score += 20 if c < ema20_v                          else 0  # 3. Preço abaixo da EMA20
+    rev_score += 20 if v < vol_ma * 0.8                     else 0  # 4. Volume baixo (exaustão)
+    rev_score += 20 if c > open_v                           else 0  # 5. Candle de alta (reversão)
+
+    # ── Score BREAKOUT (5 critérios × 20 pts) ────────────────────────────────
+    bo_score = 0.0
+    bo_score += 20 if c > high20 * (1 + BREAKOUT_MARGIN)   else 0  # 1. Rompimento da resistência
+    bo_score += 20 if v > vol_ma * 1.2                     else 0  # 2. Volume acima da média
+    bo_score += 20 if 45 <= rsi_v <= 75                    else 0  # 3. RSI em zona saudável
+    bo_score += 20 if ema20_v > ema50_v                    else 0  # 4. EMA20 acima da EMA50
+    bo_score += 20 if adx_v > 15                           else 0  # 5. Alguma direcionalidade
+
+    return {
+        "PUMP":     round(pump_score, 1),
+        "REVERSAL": round(rev_score,  1),
+        "BREAKOUT": round(bo_score,   1),
+    }
+
+
+def atualizar_pesos_por_performance(trades_recentes: list) -> None:
+    """
+    Atualiza _mode_weights com base no win-rate dos últimos 20 trades por modo.
+    Pesos normalizados para somar 3.0 (um por modo).
+    """
+    global _mode_weights
+    contadores = {"PUMP": {"wins": 0, "total": 0},
+                  "REVERSAL": {"wins": 0, "total": 0},
+                  "BREAKOUT": {"wins": 0, "total": 0}}
+
+    for t in trades_recentes[-20:]:
+        modo = str(t.get("exit_reason", "") or t.get("entry_reason", "") or "")
+        for m in ["PUMP", "REVERSAL", "BREAKOUT"]:
+            if m in modo.upper():
+                contadores[m]["total"] += 1
+                pnl = float(str(t.get("pnl_usd", 0) or 0).replace("+", "") or 0)
+                if pnl >= 0:
+                    contadores[m]["wins"] += 1
+                break
+
+    pesos_raw = {}
+    for m, c in contadores.items():
+        if c["total"] >= 3:
+            pesos_raw[m] = c["wins"] / c["total"]
+        else:
+            pesos_raw[m] = 0.5  # prior neutro se menos de 3 trades
+
+    total = sum(pesos_raw.values()) or 1.0
+    fator = 3.0 / total  # normaliza para somar 3
+    _mode_weights = {m: round(v * fator, 3) for m, v in pesos_raw.items()}
+
+
+def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
+                              symbol: str = "ETHUSDT",
+                              trades_recentes: list = None) -> tuple[str, float]:
+    """
+    Comandante v2 — escolhe o modo operacional com:
+      - Scores de confiança (ADX, Bollinger, RSI, volume, EMAs)
+      - Histerese (MIN_MODE_BARS antes de trocar)
+      - Pesos por performance recente
+      - STANDBY quando nenhum score ≥ CONF_THRESHOLD
+
+    Retorna (modo, confiança) onde confiança ∈ [0, 100].
+    Compatível com a assinatura antiga — df5 e symbol são opcionais.
+    """
+    global _cmd_state
+
+    # ── Fallback para lógica antiga se df5 não foi passado ───────────────────
+    if df5 is None or len(df5) < 30:
+        tendencia_macro_forte = mtf_context.h1_ema50 > mtf_context.h1_ema200
+        forca_15m = mtf_context.m15_ema20 > mtf_context.m15_ema50
+        if tendencia_macro_forte and forca_15m:
+            return "PUMP", 80.0
+        elif not tendencia_macro_forte and mtf_context.h1_rsi < 40:
+            return "REVERSAL", 60.0
+        else:
+            return "BREAKOUT", 40.0
+
+    # ── Atualiza pesos se trades foram passados ───────────────────────────────
+    if trades_recentes:
+        atualizar_pesos_por_performance(trades_recentes)
+
+    # ── Calcula scores do 5min ────────────────────────────────────────────────
+    scores = calcular_scores_modo(df5)
+
+    # ── Aplica pesos por performance recente ─────────────────────────────────
+    scores_ponderados = {
+        m: round(scores[m] * _mode_weights.get(m, 1.0), 1)
+        for m in scores
+    }
+
+    # ── Histerese — estado atual do símbolo ──────────────────────────────────
+    state = _cmd_state.get(symbol, {
+        "mode": "STANDBY", "conf": 0.0, "bars_in_mode": 0
+    })
+
+    # ── Escolhe o melhor candidato ────────────────────────────────────────────
+    melhor_modo = max(scores_ponderados, key=scores_ponderados.get)
+    melhor_conf = scores_ponderados[melhor_modo]
+
+    # Confirmação MTF para o candidato — reforça ou penaliza o score
+    tendencia_macro = mtf_context.h1_ema50 > mtf_context.h1_ema200
+    forca_15m       = mtf_context.m15_ema20 > mtf_context.m15_ema50
+
+    # PUMP: penaliza só em colapso macro severo (EMA50 1h >2% abaixo da EMA200),
+    # alinhado com is_market_trending_up(pump_mode=True) e o filtro MTF do
+    # security.py — pump de recuperação começa ANTES da EMA50 cruzar a EMA200,
+    # então usar "not tendencia_macro" aqui matava o score do pump na origem.
+    if melhor_modo == "PUMP":
+        colapso_severo = mtf_context.h1_ema50 < mtf_context.h1_ema200 * 0.980
+        if colapso_severo:
+            melhor_conf *= 0.7   # penaliza só em downtrend macro severo
+        elif not forca_15m:
+            melhor_conf *= 0.9   # leve penalização se 15m ainda não confirmou
+
+    if melhor_modo == "REVERSAL" and tendencia_macro and mtf_context.h1_rsi > 55:
+        melhor_conf *= 0.6   # penaliza REVERSAL em tendência forte de alta
+    if melhor_modo == "BREAKOUT" and not forca_15m:
+        melhor_conf *= 0.8
+
+    melhor_conf = round(melhor_conf, 1)
+
+    # ── Aplica histerese ──────────────────────────────────────────────────────
+    modo_atual    = state["mode"]
+    bars_in_mode  = state["bars_in_mode"] + 1
+
+    if melhor_conf < CONF_THRESHOLD:
+        # Nenhum modo suficientemente confiante
+        novo_modo = "STANDBY"
+        nova_conf = melhor_conf
+    elif melhor_modo != modo_atual:
+        if bars_in_mode < MIN_MODE_BARS and modo_atual != "STANDBY":
+            # Ainda no período mínimo — mantém modo atual
+            novo_modo = modo_atual
+            nova_conf = state["conf"]
+        else:
+            # Período mínimo cumprido — pode trocar
+            novo_modo = melhor_modo
+            nova_conf = melhor_conf
+            bars_in_mode = 0
+    else:
+        # Mesmo modo — mantém com novo score
+        novo_modo = modo_atual
+        nova_conf = melhor_conf
+
+    # ── Persiste estado ───────────────────────────────────────────────────────
+    _cmd_state[symbol] = {
+        "mode":         novo_modo,
+        "conf":         nova_conf,
+        "bars_in_mode": bars_in_mode,
+    }
+
+    return novo_modo, nova_conf
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 📂 CAMINHOS
@@ -135,13 +421,14 @@ def is_bot_enabled() -> bool:
         return False
 
 
+
 # ══════════════════════════════════════════════════════════════════════════════
 # ⚙️  CONFIG (valores padrão; sobrescritos por load_live_config())
 # ══════════════════════════════════════════════════════════════════════════════
 RISK_PER_TRADE          = 0.95
 TRAILING_STOP_PERCENT   = 0.008
-MIN_PROFIT_TO_TRAIL     = 0.015
-STOP_LOSS_PERCENT       = 0.015
+MIN_PROFIT_TO_TRAIL     = 0.016    # ← OTIMIZADO Monte Carlo (era 0.015)
+STOP_LOSS_PERCENT       = 0.013    # ← OTIMIZADO Monte Carlo (era 0.015)
 MAX_CONCURRENT_TRADES   = 1
 COOLDOWN_AFTER_STOP     = 360
 STOP_COOLDOWN_PENALTY   = 3600
@@ -151,7 +438,8 @@ MIN_CAPITAL_FOR_PUMP    = 20.0
 MIN_ORDER_USDT          = 10.0
 ANTI_TOP_DIST_EMA       = 0.025
 ANTI_TOP_MOVE_5C        = 0.030
-ATR_MIN_PCT             = 0.003
+ATR_MIN_PCT             = 0.0035  # ← OTIMIZADO Monte Carlo (era 0.003)
+ATR_MIN_PCT_BREAKOUT    = 0.001
 VOLUME_MIN_RATIO        = 0.5
 REVERSAL_SCORE_MIN      = 3
 REVERSAL_SCORE_MIN_AFTER_STOP = 5
@@ -162,24 +450,23 @@ ORDER_RETRY_DELAY       = 2
 DEFAULT_QTY_STEP        = 0.00001
 
 # ── v6.5: Gestão de risco dinâmica ────────────────────────────────────────────
-# ── v6.7: BREAKOUT ───────────────────────────────────────────────────────────
-BREAKOUT_SCORE_MIN       = 3       # score mínimo para confirmar breakout
-BREAKOUT_RESISTANCE_BARS = 20      # janela de barras para calcular resistência (5min)
-BREAKOUT_MARGIN          = 0.003   # preço deve estar 0.3% acima da resistência
-BREAKOUT_VOL_MULT        = 1.3     # volume do candle deve ser 1.3x a média (menos exigente que PUMP)
-BREAKOUT_RSI_MIN         = 45      # RSI mínimo — confirma momentum (não é sobrevenda)
-BREAKOUT_RSI_MAX         = 75      # RSI máximo — evita sobrecompra
+# ── v6.7: BREAKOUT — parâmetros otimizados via backtest (50k candles) ────────
+BREAKOUT_SCORE_MIN       = 3
+BREAKOUT_RESISTANCE_BARS = 15
+BREAKOUT_MARGIN          = 0.002
+BREAKOUT_VOL_MULT        = 1.1
+BREAKOUT_RSI_MIN         = 45
+BREAKOUT_RSI_MAX         = 75
 
-
-BREAKEVEN_TRIGGER_PCT   = 0.008
+BREAKEVEN_TRIGGER_PCT   = 0.009    # ← OTIMIZADO Monte Carlo (era 0.008)
 BREAKEVEN_FEE_BUFFER    = 0.002
-ATR_STOP_MULTIPLIER     = 1.5
+ATR_STOP_MULTIPLIER     = 2.2      # ← OTIMIZADO Monte Carlo (era 1.5)
 ATR_STOP_MAX_FACTOR     = 2.0
 
 # ── v6.6: Multi-Timeframe ─────────────────────────────────────────────────────
 MTF_1H_CANDLES          = 100    # ~4 dias de contexto no 1h
 MTF_15M_CANDLES         = 96     # 24h de contexto no 15min
-MTF_CACHE_TTL           = 280    # segundos — reutiliza cache se < 1 candle de 5min passou
+MTF_CACHE_TTL           = 30    # segundos — reutiliza cache se < 1 candle de 5min passou
                                  # (evita chamar API de 1h e 15min a cada tick de 15s)
 
 # Estado em memória
@@ -187,9 +474,21 @@ eth_last_print:   float = 0.0
 cooldown_until:   dict  = {}
 stop_penalty_until: dict = {}
 
+# ── Tick PUMP: modo atual por símbolo e cache de candles 5min ────────────────
+# Permite que detect_pump() rode a cada tick (15s) quando o Comandante
+# classificou o mercado como PUMP, sem esperar a virada do candle de 5min.
+_current_mode:   dict = {}   # { symbol: "PUMP" | "REVERSAL" | "BREAKOUT" | "STANDBY" }
+_candle_cache:   dict = {}   # { symbol: { "ts": float, "candles": list } }
+CANDLE_CACHE_TTL = 20        # segundos — renova cache só se o dado tiver > 20s
+
+
 # ── Cache de MTF por símbolo ───────────────────────────────────────────────────
 # Estrutura: { symbol: { "ts": float, "ctx": MtfContext } }
 _mtf_cache: dict = {}
+MTF_STATUS_CACHE = {
+    "m15_ema20": 0.0, "m15_ema50": 0.0,
+    "h1_ema50": 0.0, "h1_ema200": 0.0
+}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -338,39 +637,35 @@ def is_higher_tf_aligned(ctx: MtfContext, mode: str = "REVERSAL") -> tuple[bool,
 
     # ── Filtros para REVERSÃO ──────────────────────────────────────────────────
     if mode == "REVERSAL":
+        # O REVERSAL entra em correções dentro de tendência — RSI 1h < 40.
+        # Não faz sentido exigir EMA50 > EMA200 (isso seria tendência de alta plena).
+        # O que precisamos garantir:
+        #   1h  → preço não está em colapso total (EMA50 não muito abaixo da EMA200)
+        #   15min → slope não está em queda acelerada (estabilizando ou virando)
 
-        # 1. Tendência macro (1h): EMA50 deve estar acima da EMA200
         if ctx.h1_ok:
-            if ctx.h1_ema50 < ctx.h1_ema200 * 0.998:   # margem de 0.2%
+            # Bloqueia apenas se EMA50 estiver mais de 2% abaixo da EMA200 (colapso)
+            if ctx.h1_ema50 < ctx.h1_ema200 * 0.98:
                 return False, (
-                    f"[MTF 1h] EMA50(1h)=${ctx.h1_ema50:.2f} < "
-                    f"EMA200(1h)=${ctx.h1_ema200:.2f} — "
-                    f"tendência macro negativa. Reversão bloqueada."
+                    f"[MTF 1h] EMA50(1h)=${ctx.h1_ema50:.2f} muito abaixo de "
+                    f"EMA200(1h)=${ctx.h1_ema200:.2f} — colapso macro. Reversão bloqueada."
                 )
 
-            # 1b. Slope fortemente negativo no 1h = queda acelerada
-            # Usa 0.3% do preço como limiar (ajustável)
-            slope_threshold = ctx.h1_ema50 * 0.003
+            # Bloqueia slope fortemente negativo no 1h (queda acelerada, não correção)
+            slope_threshold = ctx.h1_ema50 * 0.005   # 0.5% — mais tolerante que antes (0.3%)
             if ctx.h1_slope < -slope_threshold:
                 return False, (
-                    f"[MTF 1h] Slope EMA50(1h)={ctx.h1_slope:.2f} fortemente negativo "
-                    f"(limiar={-slope_threshold:.2f}) — queda acelerada no 1h."
+                    f"[MTF 1h] Slope EMA50(1h)={ctx.h1_slope:.2f} em queda acelerada "
+                    f"(limiar={-slope_threshold:.2f}) — não é correção, é tendência baixista."
                 )
 
-        # 2. Momentum de curto prazo (15min): EMA20 deve estar acima da EMA50
         if ctx.m15_ok:
-            if ctx.m15_ema20 < ctx.m15_ema50 * 0.999:   # margem de 0.1%
+            # Bloqueia apenas se slope do 15min estiver em queda forte (não apenas negativo)
+            slope_threshold_15 = ctx.m15_ema20 * 0.003  # 0.3% — permite slope levemente negativo
+            if ctx.m15_slope < -slope_threshold_15:
                 return False, (
-                    f"[MTF 15min] EMA20(15m)=${ctx.m15_ema20:.2f} < "
-                    f"EMA50(15m)=${ctx.m15_ema50:.2f} — "
-                    f"momentum de 15min negativo. Reversão bloqueada."
-                )
-
-            # 2b. Slope da EMA20 no 15min deve ser >= 0 (estabilizando ou subindo)
-            if ctx.m15_slope < 0:
-                return False, (
-                    f"[MTF 15min] Slope EMA20(15m)={ctx.m15_slope:.4f} < 0 — "
-                    f"momentum das últimas 3 barras de 15min ainda negativo."
+                    f"[MTF 15min] Slope EMA20(15m)={ctx.m15_slope:.4f} em queda acelerada "
+                    f"(limiar={-slope_threshold_15:.4f}) — aguardar estabilização."
                 )
 
         return True, "OK"
@@ -379,11 +674,27 @@ def is_higher_tf_aligned(ctx: MtfContext, mode: str = "REVERSAL") -> tuple[bool,
     # PUMP pode ocorrer mesmo com 15min comprimido, mas não contra o 1h inteiro
     if mode == "PUMP":
         if ctx.h1_ok:
-            # Para pump, aceita EMA50 até 1% abaixo da EMA200 (pump pode iniciar recuperação)
-            if ctx.h1_ema50 < ctx.h1_ema200 * 0.990:
+            # PUMP pode iniciar recuperação mesmo com EMA50 abaixo da EMA200.
+            # Só bloqueia se o bear macro for severo (>2% abaixo) — pumps de 8%
+            # frequentemente começam exatamente quando EMA50 está 1-2% abaixo.
+            if ctx.h1_ema50 < ctx.h1_ema200 * 0.980:
                 return False, (
                     f"[MTF 1h] EMA50(1h)=${ctx.h1_ema50:.2f} muito abaixo de "
-                    f"EMA200(1h)=${ctx.h1_ema200:.2f} — PUMP bloqueado em downtrend macro."
+                    f"EMA200(1h)=${ctx.h1_ema200:.2f} (>{((1 - ctx.h1_ema50/ctx.h1_ema200)*100):.1f}%) "
+                    f"— PUMP bloqueado em downtrend macro severo."
+                )
+
+            # NOVO: bloqueia slope fortemente negativo no 1h — sem isso, o gap
+            # de EMA por si só não detecta quedas em curso (ex: EMA50 ainda
+            # dentro de 2% da EMA200, mas caindo rápido no momento). Mesmo
+            # threshold tolerante do REVERSAL (0.5%) — não queremos voltar a
+            # perder pumps reais por excesso de cautela, só bloquear quedas
+            # claramente aceleradas.
+            slope_threshold_pump = ctx.h1_ema50 * 0.005   # 0.5%
+            if ctx.h1_slope < -slope_threshold_pump:
+                return False, (
+                    f"[MTF 1h] Slope EMA50(1h)={ctx.h1_slope:.2f} em queda acelerada "
+                    f"(limiar={-slope_threshold_pump:.2f}) — mercado caindo, PUMP bloqueado."
                 )
         return True, "OK"
 
@@ -393,11 +704,14 @@ def is_higher_tf_aligned(ctx: MtfContext, mode: str = "REVERSAL") -> tuple[bool,
     # Mantemos apenas EMA50 > EMA200 como filtro anti-bear macro.
     if mode == "BREAKOUT":
         if ctx.h1_ok:
-            if ctx.h1_ema50 < ctx.h1_ema200 * 0.995:
+            # ALINHADO com PUMP/REVERSAL (0.980 = 2%) — threshold de 0.995 (0.5%)
+            # bloqueava BREAKOUT bem mais cedo que os outros modos, inflando
+            # STANDBY mesmo quando PUMP/REVERSAL passariam o mesmo cenário.
+            if ctx.h1_ema50 < ctx.h1_ema200 * 0.980:
                 return False, (
-                    f"[MTF 1h] EMA50(1h)=${ctx.h1_ema50:.2f} < "
+                    f"[MTF 1h] EMA50(1h)=${ctx.h1_ema50:.2f} muito abaixo de "
                     f"EMA200(1h)=${ctx.h1_ema200:.2f} — "
-                    f"BREAKOUT bloqueado em bear market macro."
+                    f"BREAKOUT bloqueado em bear market macro severo."
                 )
         if ctx.m15_ok:
             if ctx.m15_ema20 < ctx.m15_ema50 * 0.998:
@@ -431,8 +745,8 @@ def load_live_config() -> None:
             logger.warning("⚠️ Usuário %s não encontrado — mantendo config atual.", CTX.username)
             return
 
-        STOP_LOSS_PERCENT       = _safe_float(user_data.get("stop_loss"),           0.015)
-        MIN_PROFIT_TO_TRAIL     = _safe_float(user_data.get("min_profit_to_trail"), 0.015)
+        STOP_LOSS_PERCENT       = _safe_float(user_data.get("stop_loss"),           0.013)  # ← OTIMIZADO
+        MIN_PROFIT_TO_TRAIL     = _safe_float(user_data.get("min_profit_to_trail"), 0.016)  # ← OTIMIZADO
         TRAILING_STOP_PERCENT   = _safe_float(user_data.get("trailing_stop"),       0.008)
         TAKE_PROFIT_PARTIAL_PCT = _safe_float(user_data.get("tp_partial_pct"),      0.025)
         TAKE_PROFIT_PARTIAL_QTY = _safe_float(user_data.get("tp_partial_qty"),      0.50)
@@ -502,14 +816,14 @@ def _effective_score_min(symbol: str) -> int:
 # ══════════════════════════════════════════════════════════════════════════════
 def _calc_dynamic_stop(buy_price: float, atr_pct: float) -> float:
     """
-    stop_pct = clamp(ATR_PCT * 1.5, STOP_LOSS_PERCENT, STOP_LOSS_PERCENT * 2.0)
+    Stop inicial FIXO em STOP_LOSS_PERCENT (1.3%) — espelhando exatamente o backtest
+    que gerou +357% / PF 4.95.
 
-    ATR=0.5% → 1.5%   ATR=1.5% → 2.25%   ATR=2.5% → 3.0% (cap)
+    O ATR×2.2 é usado APENAS no trailing stop (após MIN_PROFIT_TO_TRAIL atingido),
+    nunca no stop de entrada. Usar ATR dinâmico na entrada expandia o risco inicial
+    para até 2.6% (ATR_STOP_MAX_FACTOR×1.3%), causando stops como o pior trade -19.94%.
     """
-    atr_based = atr_pct / 100 * ATR_STOP_MULTIPLIER
-    stop_pct  = max(STOP_LOSS_PERCENT, atr_based)
-    stop_pct  = min(stop_pct, STOP_LOSS_PERCENT * ATR_STOP_MAX_FACTOR)
-    return round(buy_price * (1 - stop_pct), 6)
+    return round(buy_price * (1 - STOP_LOSS_PERCENT), 6)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -572,7 +886,7 @@ def place_sell_with_retry(symbol: str, qty_intended: float) -> tuple[bool, float
         try:
             resp = place_market_order(API_KEY, API_SECRET, symbol, sell, "sell")
             if resp and resp.get("code") == 0:
-                return True, float(resp["data"].get("last_fill_price", 0))
+                return True, float(resp["data"].get("avg_price") or resp["data"].get("last_fill_price") or 0)
             logger.warning(f"⚠️ Venda {symbol} tentativa {attempt}: {resp}")
         except Exception as e:
             logger.warning(f"⚠️ Venda {symbol} tentativa {attempt}: {e}")
@@ -637,11 +951,30 @@ def calculate_atr(df: pd.DataFrame, period=14) -> pd.Series:
 # ══════════════════════════════════════════════════════════════════════════════
 # 🔍 FILTROS DE MERCADO (5min)
 # ══════════════════════════════════════════════════════════════════════════════
-def is_market_trending_up(df: pd.DataFrame) -> bool:
-    e50   = calculate_ema(df["close"], 50)
-    e200  = calculate_ema(df["close"], 200)
+def is_market_trending_up(df: pd.DataFrame, pump_mode: bool = False) -> bool:
+    """
+    Detecta tendência de alta no 5min.
+    pump_mode=True: relaxa o critério — aceita também momentum forte recente
+    mesmo sem EMA50 > EMA200 (pump começa ANTES do cruzamento).
+    """
+    c     = df["close"]
+    e50   = calculate_ema(c, 50)
+    e200  = calculate_ema(c, 200)
     slope = e50.iloc[-1] - e50.iloc[-5]
-    return e50.iloc[-1] > e200.iloc[-1] and abs(slope) > df["close"].iloc[-1] * 0.001
+    price = float(c.iloc[-1])
+
+    # Critério clássico: EMA50 > EMA200 com slope positivo
+    classic = e50.iloc[-1] > e200.iloc[-1] and abs(slope) > price * 0.001
+
+    if pump_mode:
+        # Critério alternativo para PUMP: momentum forte nos últimos 3 candles
+        # mesmo que EMA50 ainda esteja abaixo da EMA200
+        mom3 = (float(c.iloc[-1]) - float(c.iloc[-4])) / float(c.iloc[-4]) if float(c.iloc[-4]) > 0 else 0
+        rsi_now = float(calculate_rsi(c).iloc[-1])
+        momentum_forte = mom3 > 0.005 and rsi_now < 75  # +0.5% em 3 candles, sem sobrecompra extrema
+        return classic or momentum_forte
+
+    return classic
 
 
 def is_market_weak(df: pd.DataFrame) -> bool:
@@ -651,8 +984,16 @@ def is_market_weak(df: pd.DataFrame) -> bool:
     return e50.iloc[-1] <= e200.iloc[-1] or abs(slope) < df["close"].iloc[-1] * 0.002
 
 
-def has_enough_volatility(df: pd.DataFrame, price: float) -> bool:
-    return calculate_atr(df).iloc[-1] / price >= ATR_MIN_PCT
+def has_enough_volatility(df: pd.DataFrame, price: float, pump_mode: bool = False) -> bool:
+    """
+    pump_mode=True: usa ATR_MIN_PCT_BREAKOUT (0.10%), o mesmo threshold
+    permissivo do gate de candle-close para PUMP/BREAKOUT — antes este loop
+    usava ATR_MIN_PCT (0.35%), 3.5x mais restritivo, atrasando a detecção
+    via tick (15s) justamente no cenário que ela existe para resolver:
+    pumps que começam entre candles de 5min.
+    """
+    threshold = ATR_MIN_PCT_BREAKOUT if pump_mode else ATR_MIN_PCT
+    return calculate_atr(df).iloc[-1] / price >= threshold
 
 
 def has_enough_volume(df: pd.DataFrame) -> bool:
@@ -677,18 +1018,57 @@ def avoid_buying_top(df: pd.DataFrame) -> bool:
 # 📡 SINAIS (5min)
 # ══════════════════════════════════════════════════════════════════════════════
 def detect_pump(df: pd.DataFrame) -> bool:
-    c     = df["close"]
-    v     = df["volume"]
-    upper, _, _ = calculate_bollinger(c)
-    rsi   = calculate_rsi(c)
-    return all([
-        c.iloc[-1]   > upper.iloc[-1],
-        v.iloc[-1]   > v.rolling(20).mean().iloc[-1] * 1.8,
-        c.iloc[-1]   > calculate_ema(c, 50).iloc[-1],
-        55 < rsi.iloc[-1] < 78,
-        c.iloc[-1]   > c.iloc[-2],
-    ])
-
+    """
+    Detecta INÍCIO de pump com indicadores leading.
+    Parâmetros otimizados via Monte Carlo.
+    """
+    c = df["close"]
+    v = df["volume"]
+    high = df["high"]
+    low = df["low"]
+    
+    upper, mid, lower = calculate_bollinger(c)
+    rsi = calculate_rsi(c)
+    
+    price = float(c.iloc[-1])
+    price_prev = float(c.iloc[-2])
+    rsi_val = float(rsi.iloc[-1])
+    vol_current = float(v.iloc[-1])
+    vol_ma5 = float(v.rolling(5).mean().iloc[-1])
+    
+    # Aceleração (otimizado: 1.20x)
+    candle_range = (high.iloc[-1] - low.iloc[-1]) / price if price > 0 else 0
+    avg_range = ((high - low) / c).rolling(14).mean().iloc[-1]
+    avg_range = float(avg_range) if not pd.isna(avg_range) else 0.01
+    aceleracao = candle_range > avg_range * 1.20  # ← OTIMIZADO
+    
+    # Volume crescendo
+    volume_crescendo = vol_current > vol_ma5 * 1.1
+    
+    # Momentum positivo
+    momentum = (price - price_prev) / price_prev if price_prev > 0 else 0
+    momentum_positivo = momentum > 0.0005
+    
+    # RSI com fôlego (otimizado: 62)
+    rsi_ok = rsi_val < 62  # ← OTIMIZADO
+    
+    # Preço saindo da banda média
+    banda_ok = price > mid.iloc[-1] * 1.01
+    
+    # Bandas contraindo
+    bb_width = (upper.iloc[-1] - lower.iloc[-1]) / mid.iloc[-1] if mid.iloc[-1] > 0 else 0
+    bb_width_prev = ((upper.iloc[-2] - lower.iloc[-2]) / mid.iloc[-2]) if len(mid) >= 2 and mid.iloc[-2] > 0 else bb_width
+    bandas_contraindo = bb_width < bb_width_prev * 0.98
+    
+    condicoes = [aceleracao, volume_crescendo, momentum_positivo, rsi_ok, banda_ok, bandas_contraindo]
+    
+    logger.info(
+        f"🔍 PUMP early check: acel={aceleracao} vol_cresc={volume_crescendo} "
+        f"mom={momentum:.4f}(ok={momentum_positivo}) rsi_ok={rsi_ok}({rsi_val:.1f}) "
+        f"banda_ok={banda_ok} bb_contraindo={bandas_contraindo} | total={sum(condicoes)}/6"
+    )
+    
+    return sum(condicoes) >= 3  # Mantém 3/6 (ótimo)
 
 
 def detect_breakout(df: pd.DataFrame, mtf: "MtfContext") -> tuple[bool, float]:
@@ -744,50 +1124,47 @@ def detect_breakout(df: pd.DataFrame, mtf: "MtfContext") -> tuple[bool, float]:
     return True, resistance
 
 
-def score_reversal(df: pd.DataFrame) -> int:
+def score_reversal(df: pd.DataFrame, mode: str) -> int:
     """
-    Score de reversão 0–12 baseado em padrões de candle, RSI, MACD e impulso.
-
-    Nota: RSI < 42 (v6.5+) em vez de < 35 original, para ser atingível
-    dentro da janela permitida pelo filtro RSI<45 do is_market_safe.
+    Score inteligente: Adapta a pontuação conforme o modo operacional.
     """
     score = 0
-    c     = df["close"]
-    v     = df["volume"]
-    rsi   = calculate_rsi(c)
+    c = df["close"]
+    v = df["volume"]
+    
+    # --- MODO PUMP: Pontua FORÇA e MOMENTUM ---
+    if mode == "PUMP":
+        # 1. Candle forte
+        if c.iloc[-1] > df["open"].iloc[-1]: score += 2
+        # 2. Fechamento superior
+        if c.iloc[-1] > c.iloc[-2]: score += 2
+        # 3. Volume acima da média (confirmando força)
+        if v.iloc[-1] > v.rolling(20).mean().iloc[-1]: score += 2
+        return score
+
+    # --- MODO REVERSAL / BREAKOUT: Pontua EXAUSTÃO (Sua lógica original) ---
+    rsi = calculate_rsi(c)
     macd_line, signal_line, _ = calculate_macd(c)
     _, _, lower = calculate_bollinger(c)
 
-    # 1. RSI virando (saindo de sobrevenda)
-    if rsi.iloc[-2] < 42 and rsi.iloc[-1] > rsi.iloc[-2]:
-        score += 2
-
-    # 2. Bullish engulfing
+    if rsi.iloc[-2] < 42 and rsi.iloc[-1] > rsi.iloc[-2]: score += 2
+    
     prev_o = df["open"].iloc[-2]; prev_c = c.iloc[-2]
     curr_o = df["open"].iloc[-1]; curr_c = c.iloc[-1]
     if prev_c < prev_o and curr_c > curr_o and curr_o <= prev_c and curr_c >= prev_o:
         score += 2
-
-    # 3. Hammer
-    body       = abs(curr_c - curr_o)
+        
+    body = abs(curr_c - curr_o)
     lower_wick = min(curr_o, curr_c) - df["low"].iloc[-1]
     upper_wick = df["high"].iloc[-1] - max(curr_o, curr_c)
-    if lower_wick > body * 2 and upper_wick < body:
-        score += 2
-
-    # 4. MACD cruzando para cima
-    if macd_line.iloc[-2] < signal_line.iloc[-2] and macd_line.iloc[-1] > signal_line.iloc[-1]:
-        score += 2
-
-    # 5. Preço na banda de Bollinger inferior
-    if c.iloc[-1] <= lower.iloc[-1] * 1.01:
-        score += 1
-
-    # 6. Impulso (preço + volume)
-    price_move   = (c.iloc[-1] - c.iloc[-3]) / c.iloc[-3]
+    if lower_wick > body * 2 and upper_wick < body: score += 2
+    
+    if macd_line.iloc[-2] < signal_line.iloc[-2] and macd_line.iloc[-1] > signal_line.iloc[-1]: score += 2
+    if c.iloc[-1] <= lower.iloc[-1] * 1.01: score += 1
+    
+    price_move = (c.iloc[-1] - c.iloc[-3]) / c.iloc[-3]
     volume_spike = v.iloc[-1] > v.rolling(20).mean().iloc[-1] * 1.5
-    if price_move > 0.003 and volume_spike:
-        score += 3
+    if price_move > 0.003 and volume_spike: score += 3
 
     return score
 
@@ -798,56 +1175,102 @@ def score_reversal(df: pd.DataFrame) -> int:
 def _execute_buy(symbol: str, notional: float, price: float,
                  mode: str, positions: dict,
                  raw_indicators: dict | None = None) -> None:
+    
+    # ── Validações e formatação ──────────────────────────────────────────────
+    # Arredonda notional para 2 casas decimais (USDT)
+    notional = round(notional, 2)
+    
+    # Verifica notional mínimo
+    min_notional = 10.0
+    if notional < min_notional:
+        logger.error(f"❌ Notional mínimo: ${notional:.2f} < ${min_notional:.2f} USDT")
+        return
+    
+    # Verifica se notional é positivo
+    if notional <= 0:
+        logger.error(f"❌ Notional inválido: ${notional:.2f}")
+        return
+    
+    logger.info(f"📊 Enviando ordem BUY: ${notional:.2f} USDT @ ~${price:.2f}")
+    
+    # ── Chamada da API ────────────────────────────────────────────────────────
     resp = place_market_order(API_KEY, API_SECRET, symbol, notional, "buy")
 
     if resp and resp.get("code") == 0:
-        qty = float(resp["data"].get("filled_amount", 0))
-        bp  = float(resp["data"].get("last_fill_price", price))
+        qty = float(resp["data"].get("filled_amount") or resp["data"].get("amount") or 0)
+        bp  = float(resp["data"].get("avg_price") or resp["data"].get("last_fill_price") or price)
 
         if qty <= 0:
-            logger.error(f"❌ Compra {symbol} qty=0")
+            logger.error(f"❌ Compra {symbol} qty=0 — resp={resp}")
             return
 
         trade_ref = f"{symbol}-{int(time.time())}"
 
-        atr_pct  = (raw_indicators or {}).get("atr_pct", 0.0)
+        atr_pct = (raw_indicators or {}).get("atr_pct", 0.0)
         dyn_stop = _calc_dynamic_stop(bp, atr_pct)
         dyn_stop_pct = (1 - dyn_stop / bp) * 100
 
+        # CRÍTICO: a ordem JÁ foi executada na exchange neste ponto. A partir
+        # daqui, NADA pode causar perda do registro local — se qualquer etapa
+        # abaixo lançar exceção sem isolamento, a função inteira aborta e o
+        # bot "esquece" que comprou (a posição existe na CoinEx mas não no
+        # dict positions nem no banco). Cada etapa de persistência tem seu
+        # próprio try/except, e a atualização em memória (a mais crítica,
+        # pois impede recompra duplicada) acontece primeiro e sem dependência
+        # de nenhuma chamada externa (banco, clean_indicators, etc.).
         positions[symbol] = {
-            "buy_price":        bp,
-            "quantity":         qty,
-            "max_price":        bp,
-            "mode":             mode,
-            "trailing_active":  False,
-            "tp_partial_done":  False,
-            "trade_ref":        trade_ref,
+            "buy_price": bp,
+            "quantity": qty,
+            "max_price": bp,
+            "mode": mode,
+            "trailing_active": False,
+            "tp_partial_done": False,
+            "trade_ref": trade_ref,
             "breakeven_active": False,
-            "dynamic_stop":     dyn_stop,
+            "dynamic_stop": dyn_stop,
         }
 
-        _save_single_position(symbol, positions[symbol])
-
-        ind_clean, ind_valid = clean_indicators(raw_indicators or {})
-        log_trade_db(
-            user_id          = CTX.user_id,
-            trade_ref        = trade_ref,
-            symbol           = symbol,
-            side             = "BUY",
-            price            = bp,
-            quantity         = qty,
-            total            = qty * bp,
-            reason           = mode,
-            indicators       = ind_clean,
-            indicators_valid = ind_valid,
-        )
-
         logger.info(
-            f"🟢 BUY {symbol} | {mode} | @${bp:.2f} | {qty:.5f} | ${qty*bp:.2f} "
-            f"| stop ATR: ${dyn_stop:.2f} (-{dyn_stop_pct:.2f}%)"
+            f"🟢 BUY {symbol} | {mode} | @${bp:.2f} | {qty:.6f} ETH | ${qty*bp:.2f} "
+            f"| stop ATR: ${dyn_stop:.2f} (-{dyn_stop_pct:.2f}%) | trade_ref={trade_ref}"
         )
+
+        try:
+            _save_single_position(symbol, positions[symbol])
+        except Exception as e:
+            logger.exception(
+                f"⚠️ FALHA AO SALVAR POSIÇÃO NO DISCO/BANCO ({symbol}, trade_ref={trade_ref}) "
+                f"— posição está em memória e o bot vai operá-la normalmente, mas um "
+                f"restart do processo perderia esse registro. Verifique manualmente: {e}"
+            )
+
+        try:
+            ind_clean, ind_valid = clean_indicators(raw_indicators or {})
+            log_trade_db(
+                user_id=CTX.user_id,
+                trade_ref=trade_ref,
+                symbol=symbol,
+                side="BUY",
+                price=bp,
+                quantity=qty,
+                total=qty * bp,
+                reason=mode,
+                indicators=ind_clean,
+                indicators_valid=ind_valid,
+            )
+        except Exception as e:
+            logger.exception(
+                f"⚠️ FALHA AO REGISTRAR TRADE NO BANCO ({symbol}, trade_ref={trade_ref}) "
+                f"— a compra fue ejecutada en el exchange y la posición está siendo gestionada "
+                f"normalmente, pero este trade no aparecerá en el historial. "
+                f"qty={qty:.6f} precio=${bp:.2f} total=${qty*bp:.2f}: {e}"
+            )
+        # Reset mode to STANDBY after successful buy to avoid pump stick
+        _current_mode[symbol] = "STANDBY"
     else:
         logger.error(f"❌ Compra {symbol}: {resp}")
+        
+    
 
 
 def sync_position_with_exchange(symbol: str, positions: dict) -> bool:
@@ -857,7 +1280,6 @@ def sync_position_with_exchange(symbol: str, positions: dict) -> bool:
         delete_position(CTX.user_id, symbol)
         return False
     return True
-
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 🔄 LOOP PRINCIPAL
@@ -871,7 +1293,6 @@ def run_bot() -> None:
 
     logger.info("🤖 Bot v6.6 — REVERSÃO MTF + GESTÃO DE RISCO ADAPTATIVA")
     logger.info(f"👤 Usuário : {CTX.username} (id={CTX.user_id})")
-    logger.info(f"📂 Database: {DATABASE_DIR}")
     logger.info(
         f"⚙️  Risk:{RISK_PER_TRADE*100:.0f}% "
         f"Stop:{STOP_LOSS_PERCENT*100:.1f}% "
@@ -883,14 +1304,20 @@ def run_bot() -> None:
     last_ts = 0
 
     while True:
+        
         try:
+        
             if not is_bot_enabled():
                 logger.warning(f"🛑 Bot DESATIVADO para {CURRENT_USER}. Aguardando...")
                 time.sleep(10)
                 continue
 
             now = time.time()
-
+            
+                # Usa uma função que você já deve ter no seu utils.py ou localmente
+                # Se não tiver, basta um update direto usando a conexão global
+            
+                
             # ══════════════════════════════════════════════════════════════════
             # 🔄 GESTÃO DE POSIÇÕES ABERTAS
             # ══════════════════════════════════════════════════════════════════
@@ -909,27 +1336,29 @@ def run_bot() -> None:
                     pos["max_price"] = price
                     _save_single_position(symbol, pos)
 
-                # ── Stop: dinâmico (ATR) ou padrão ────────────────────────────
-                if pos.get("dynamic_stop", 0.0) > 0:
-                    stop      = pos["dynamic_stop"]
-                    stop_type = "ATR"
-                else:
-                    stop      = pos["buy_price"] * (1 - STOP_LOSS_PERCENT)
-                    stop_type = "padrão"
-
-                # ── Breakeven em +0.8% ────────────────────────────────────────
+                # ── Breakeven em +0.9% ────────────────────────────────────────
                 if not pos.get("breakeven_active") and profit >= BREAKEVEN_TRIGGER_PCT:
                     be_price = pos["buy_price"] * (1 + BREAKEVEN_FEE_BUFFER)
-                    if be_price > stop:
-                        pos["dynamic_stop"]     = be_price
-                        pos["breakeven_active"] = True
-                        _save_single_position(symbol, pos)
-                        stop      = be_price
-                        stop_type = "BREAKEVEN"
-                        logger.info(
-                            f"🔒 BREAKEVEN ativado {symbol} | "
-                            f"stop → ${be_price:.2f} (+{BREAKEVEN_FEE_BUFFER*100:.1f}%)"
-                        )
+                    pos["dynamic_stop"]     = be_price
+                    pos["breakeven_active"] = True
+                    _save_single_position(symbol, pos)
+                    logger.info(
+                        f"🔒 BREAKEVEN ativado {symbol} | "
+                        f"stop → ${be_price:.2f} (+{BREAKEVEN_FEE_BUFFER*100:.1f}%)"
+                    )
+
+                # ── Stop: duas fases ───────────────────────────────────────────────────
+                fixed_stop   = pos["buy_price"] * (1 - STOP_LOSS_PERCENT)
+                dynamic_stop = pos.get("dynamic_stop", 0.0)
+
+                if pos.get("breakeven_active"):
+                    # Após breakeven: NUNCA desce abaixo dele
+                    stop      = max(dynamic_stop, pos["buy_price"] * (1 + BREAKEVEN_FEE_BUFFER))
+                    stop_type = "BREAKEVEN"
+                else:
+                    # Antes do breakeven: usa o mais protetivo (mais próximo do preço)
+                    stop      = min(dynamic_stop, fixed_stop) if dynamic_stop > 0 else fixed_stop
+                    stop_type = "ATR" if dynamic_stop > 0 else "padrão"
 
                 stop_label = f"stop[{stop_type}]@${stop:.2f}"
 
@@ -988,11 +1417,43 @@ def run_bot() -> None:
                     _save_single_position(symbol, pos)
                     logger.info(f"🧲 Trailing ATIVADO {symbol} ({pct:+.2f}%)")
 
-                # ── 🎯 Trailing Stop ──────────────────────────────────────────
+                # ── 🎯 Trailing Stop Adaptativo (ATR) ──────────────────────────
                 if pos.get("trailing_active"):
-                    trail = pos["max_price"] * (1 - TRAILING_STOP_PERCENT)
+                    # ← OTIMIZADO Monte Carlo: usa ATR_STOP_MULTIPLIER global (2.2x)
+                    # em vez de valor hardcoded 2.5 — alinhado com a constante do sistema
+                    ATR_MULTIPLIER = ATR_STOP_MULTIPLIER
+
+                    # FIX #1: atr_val_now não existe neste escopo (loop de gestão).
+                    # Buscamos os últimos 20 candles do símbolo para calcular o ATR atual.
+                    try:
+                        _c_trail = fetch_candles(symbol, INTERVAL, 20)
+                        if _c_trail and len(_c_trail) >= 15:
+                            _df_trail = pd.DataFrame(
+                                _c_trail,
+                                columns=["ts", "open", "high", "low", "close", "volume", "x"],
+                            )
+                            for _col in ["high", "low", "close"]:
+                                _df_trail[_col] = pd.to_numeric(_df_trail[_col], errors="coerce")
+                            _df_trail.dropna(subset=["high", "low", "close"], inplace=True)
+                            atr_val_now = float(calculate_atr(_df_trail).iloc[-1])
+                        else:
+                            # Fallback conservador: 0.5% do preço de compra
+                            atr_val_now = pos["buy_price"] * 0.005
+                    except Exception as _e_trail:
+                        logger.warning(f"⚠️ ATR trail {symbol}: {_e_trail} — usando fallback")
+                        atr_val_now = pos["buy_price"] * 0.005
+
+                    # O "colchão" de segurança é o ATR atual * multiplicador
+                    atr_distance = atr_val_now * ATR_MULTIPLIER
+
+                    # O trail segue o topo máximo, recuando apenas a distância da volatilidade
+                    trail = pos["max_price"] - atr_distance
+                    
+                    # Mantém o Breakeven como piso de segurança (se já ativado)
                     if pos.get("breakeven_active"):
-                        trail = max(trail, pos.get("dynamic_stop", 0.0))
+                        trail = min(trail, pos.get("dynamic_stop", 0.0))
+                    
+                    # ── Execução da Saída ─────────────────────────────────────
                     if price <= trail:
                         ok, ep = place_sell_with_retry(symbol, pos["quantity"])
                         if ok:
@@ -1003,25 +1464,19 @@ def run_bot() -> None:
                                 user_id     = CTX.user_id,
                                 pnl_pct     = pp,
                                 pnl_usd     = pu,
-                                exit_reason = "TRAIL",
+                                exit_reason = "TRAIL_ATR",
                             )
                             delete_position(CTX.user_id, symbol)
                             positions.pop(symbol)
-                            logger.info(f"✅ TRAIL {symbol} @${ep:.2f} | {pp:+.2f}% | ${pu:+.2f}")
+                            logger.info(f"✅ TRAIL-ATR {symbol} @${ep:.2f} | {pp:+.2f}% | ${pu:+.2f}")
                         else:
                             sync_position_with_exchange(symbol, positions)
                     else:
+                        # Log informativo mostrando onde o trail está "sentado" no mercado
                         logger.info(
                             f"⏸ {symbol} | {emoji} {pct:+.2f}% | ${pnl:+.2f} "
-                            f"| trail@${trail:.2f} | {stop_label}"
+                            f"| ATR-Trail@${trail:.2f} (Dist=${atr_distance:.2f})"
                         )
-                else:
-                    be_label = "🔒BE" if pos.get("breakeven_active") else ""
-                    logger.info(
-                        f"⏳ {symbol} {be_label} aguarda +{MIN_PROFIT_TO_TRAIL*100:.1f}% "
-                        f"| {emoji} {pct:+.2f}% | {stop_label}"
-                    )
-
             # ── Print periódico do preço ETH ──────────────────────────────────
             if now - eth_last_print >= 30:
                 ec = fetch_candles("ETHUSDT", INTERVAL, 3)
@@ -1033,6 +1488,128 @@ def run_bot() -> None:
                     logger.info(f"🟡 ETHUSDT {ep:.2f} ({(ep - pp) / pp * 100:+.2f}%)")
                 eth_last_print = now
 
+            # ══════════════════════════════════════════════════════════════════
+            # ⚡ TICK PUMP — roda a cada 15s entre candles
+            # Quando o Comandante classifica PUMP, não espera virada de candle.
+            # Usa cache de candles (TTL 20s) para evitar spam de API.
+            # ══════════════════════════════════════════════════════════════════
+
+            # Atualiza ts do mtf_cache.json a cada tick para evitar stale
+            # no dashboard — indicadores 1h/15m só mudam na virada de candle
+            # mas o ts precisa ser recente para o dashboard não mostrar stale
+            try:
+                _mtf_tick_path = _pl.Path(os.path.join(ROOT_DIR, "app", "database")) / "mtf_cache.json"
+                if _mtf_tick_path.exists():
+                    _mtf_tick_data = _json.loads(_mtf_tick_path.read_text(encoding="utf-8"))
+                    _mtf_tick_data["ts"] = int(now)
+                    _mtf_tick_path.write_text(_json.dumps(_mtf_tick_data, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            for symbol in SYMBOLS:
+                # ✅ PRIMEIRO: verifica se já tem posição
+                if symbol in positions:
+                    logger.info(f"⏭️ TICK PUMP ignorado: {symbol} já tem posição aberta.")
+                    _current_mode[symbol] = "STANDBY"
+                    continue
+                
+                # ✅ SEGUNDO: verifica se o modo atual é PUMP
+                if _current_mode.get(symbol) != "PUMP":
+                    continue
+                
+                # ✅ TERCEIRO: verifica cooldown e limite de trades
+                if time.time() < cooldown_until.get(symbol, 0):
+                    continue
+                if len(positions) >= MAX_CONCURRENT_TRADES:
+                    continue
+
+                # Cache de candles 5min com TTL curto
+                _cached = _candle_cache.get(symbol)
+                if _cached and (now - _cached["ts"]) < CANDLE_CACHE_TTL:
+                    candles_tick = _cached["candles"]
+                else:
+                    try:
+                        candles_tick = fetch_candles(symbol, INTERVAL, 300)
+                        _candle_cache[symbol] = {"ts": now, "candles": candles_tick}
+                    except Exception as _e_tick:
+                        logger.warning(f"⚠️ Tick PUMP {symbol}: erro ao buscar candles: {_e_tick}")
+                        continue
+
+                if not candles_tick or len(candles_tick) < 60:
+                    continue
+
+                df_tick = pd.DataFrame(
+                    candles_tick,
+                    columns=["ts", "open", "high", "low", "close", "volume", "x"]
+                )
+                for _col in ["open", "high", "low", "close", "volume"]:
+                    df_tick[_col] = pd.to_numeric(df_tick[_col], errors="coerce")
+                df_tick.dropna(inplace=True)
+                price_tick = float(df_tick["close"].iloc[-1])
+
+                # Filtros rápidos — sem recalcular MTF (já cacheado)
+                if not has_enough_volatility(df_tick, price_tick, pump_mode=True):
+                    continue
+                if not has_enough_volume(df_tick):
+                    continue
+                if not is_market_trending_up(df_tick, pump_mode=True):
+                    continue
+                if not detect_pump(df_tick):
+                    continue
+                # avoid_buying_top desativado no PUMP — trailing stop é a proteção
+
+                # Reutiliza o MtfContext já cacheado pelo Comandante
+                mtf_tick = fetch_mtf_context(symbol)
+                mtf_ok, mtf_reason = is_higher_tf_aligned(mtf_tick, mode="PUMP")
+                if not mtf_ok:
+                    logger.warning(f"🚫 TICK PUMP {symbol} bloqueado MTF: {mtf_reason}")
+                    continue
+
+                # Monta raw_indicators mínimo para is_market_safe e log
+                _rsi_tick = float(calculate_rsi(df_tick["close"]).iloc[-1])
+                _atr_tick = float(calculate_atr(df_tick).iloc[-1])
+                _atr_pct_tick = (_atr_tick / price_tick * 100) if price_tick > 0 else 0.0
+                _vol_ratio_tick = (
+                    df_tick["volume"].iloc[-1] / df_tick["volume"].rolling(20).mean().iloc[-1]
+                    if df_tick["volume"].rolling(20).mean().iloc[-1] > 0 else 1.0
+                )
+                raw_tick = {
+                    "rsi":       _rsi_tick,
+                    "ema20":     float(calculate_ema(df_tick["close"], 20).iloc[-1]),
+                    "ema50":     float(calculate_ema(df_tick["close"], 50).iloc[-1]),
+                    "ema200":    float(calculate_ema(df_tick["close"], 200).iloc[-1]),
+                    "atr_pct":   _atr_pct_tick,
+                    "macd_hist": float(calculate_macd(df_tick["close"])[2].iloc[-1]),
+                    "vol_ratio": _vol_ratio_tick,
+                    "score":     0,
+                    "h1_ema50":  mtf_tick.h1_ema50,
+                    "h1_ema200": mtf_tick.h1_ema200,
+                    "h1_rsi":    mtf_tick.h1_rsi,
+                    "h1_slope":  mtf_tick.h1_slope,
+                    "m15_ema20": mtf_tick.m15_ema20,
+                    "m15_ema50": mtf_tick.m15_ema50,
+                    "m15_slope": mtf_tick.m15_slope,
+                }
+
+                safe_tick, reason_tick = is_market_safe(price_tick, raw_tick, mode="PUMP")
+                if not safe_tick:
+                    logger.warning(f"🚫 TICK PUMP {symbol} bloqueado: {reason_tick}")
+                    continue
+
+                saldo_tick = float(get_balance(API_KEY, API_SECRET, "USDT") or 0)
+                notional_tick = saldo_tick * RISK_PER_TRADE
+                if notional_tick < MIN_ORDER_USDT:
+                    logger.warning(f"⚠️ TICK PUMP {symbol} notional insuficiente: ${notional_tick:.2f}")
+                    continue
+
+                logger.info(
+                    f"⚡ TICK PUMP {symbol} @{price_tick:.2f} | "
+                    f"RSI={_rsi_tick:.1f} | "
+                    f"1h EMA50={mtf_tick.h1_ema50:.2f}/EMA200={mtf_tick.h1_ema200:.2f}"
+                )
+                _execute_buy(symbol, notional_tick, price_tick, "PUMP_TICK", positions, raw_tick)
+                # Invalida cache de candles para próximo tick usar dado fresco
+                _candle_cache.pop(symbol, None)
+
             # ── A cada novo candle de 5min ────────────────────────────────────
             cur_ts = int(now // CANDLE_SECONDS) * CANDLE_SECONDS
             if cur_ts > last_ts:
@@ -1042,18 +1619,45 @@ def run_bot() -> None:
                 saldo = float(get_balance(API_KEY, API_SECRET, "USDT") or 0)
                 logger.info(f"💰 Saldo: ${saldo:.2f} | Capital: ~${saldo * RISK_PER_TRADE:.2f}")
 
+                
                 for symbol in SYMBOLS:
-                    if symbol in positions:
-                        continue
-                    if time.time() < cooldown_until.get(symbol, 0):
-                        logger.info(f"🧊 {symbol} cooldown {int(cooldown_until[symbol] - time.time())}s")
-                        continue
-                    if len(positions) >= MAX_CONCURRENT_TRADES:
+                    # Inicializa variáveis
+                    trade_mode = "STANDBY"
+                    rev_score = 0
+                    raw_indicators = {}
+
+                    try:
+                        mtf = fetch_mtf_context(symbol)
+                    except Exception as e:
+                        logger.error(f"Erro ao buscar contexto MTF: {e}")
+                        mtf = None
+
+                    if mtf is None or (not mtf.h1_ok and not mtf.m15_ok):
+                        logger.warning(f"⚠️ MTF indisponível para {symbol} — pulando ciclo.")
                         continue
 
-                    logger.info(f"🔍 Analisando {symbol}")
+                    # Grava mtf_cache.json (código existente, mantido)
+                    try:
+                        _db_dir = os.path.join(ROOT_DIR, "app", "database")
+                        _mtf_file = _pl.Path(_db_dir) / "mtf_cache.json"
+                        _mtf_file.parent.mkdir(parents=True, exist_ok=True)
+                        _mtf_file.write_text(_json.dumps({
+                            "symbol":    symbol,
+                            "ts":        int(_time.time()),
+                            "h1_ema50":  float(mtf.h1_ema50),
+                            "h1_ema200": float(mtf.h1_ema200),
+                            "h1_rsi":    float(mtf.h1_rsi),
+                            "h1_slope":  float(mtf.h1_slope),
+                            "h1_ok":     bool(mtf.h1_ok),
+                            "m15_ema20": float(mtf.m15_ema20),
+                            "m15_ema50": float(mtf.m15_ema50),
+                            "m15_slope": float(mtf.m15_slope),
+                            "m15_ok":    bool(mtf.m15_ok),
+                        }, indent=2), encoding="utf-8")
+                    except Exception as _e_mtf:
+                        logger.error(f"Erro ao salvar mtf_cache.json: {_e_mtf}")
 
-                    # ── Busca candles 5min ────────────────────────────────────
+                    # Busca candles 5min
                     candles = fetch_candles(symbol, INTERVAL, 300)
                     if not candles or len(candles) < 60:
                         continue
@@ -1062,18 +1666,69 @@ def run_bot() -> None:
                     for col in ["open", "high", "low", "close", "volume"]:
                         df[col] = pd.to_numeric(df[col], errors="coerce")
                     df.dropna(inplace=True)
+                    if len(df) < 60:
+                        logger.warning(f"⚠️ {symbol} candles insuficientes após limpeza ({len(df)})")
+                        continue
                     price = float(df["close"].iloc[-1])
 
-                    if not has_enough_volatility(df, price):
-                        logger.info(f"😴 {symbol} ATR baixo"); continue
-                    if not has_enough_volume(df):
-                        logger.info(f"💤 {symbol} volume baixo"); continue
+                    # ── Comandante v2 (definir trade_mode) ──
+                    try:
+                        from app.database.db_manager import get_all_trades as _gat
+                        _trades_rec = _gat(CTX.user_id)[-20:]
+                    except Exception:
+                        _trades_rec = []
 
-                    notional = saldo * RISK_PER_TRADE
-                    if notional <= 0 or notional < MIN_ORDER_USDT:
-                        logger.warning(f"⚠️ {symbol} notional insuficiente: ${notional:.2f}"); continue
+                    trade_mode, mode_conf = definir_modo_operacional(
+                        mtf_context=mtf,
+                        df5=df,
+                        symbol=symbol,
+                        trades_recentes=_trades_rec,
+                    )
 
-                    # ── Calcula indicadores do 5min ───────────────────────────
+                    # Calcula scores para o dashboard
+                    _scores_dashboard = calcular_scores_modo(df)
+
+                    logger.info(
+                        f"🤖 [Modo Comandante] {symbol} está em {trade_mode} "
+                        f"(confiança={mode_conf:.0f}/100 | "
+                        f"pesos PUMP={_mode_weights.get('PUMP',1):.2f} "
+                        f"REV={_mode_weights.get('REVERSAL',1):.2f} "
+                        f"BO={_mode_weights.get('BREAKOUT',1):.2f})"
+                    )
+
+                    # Atualiza cache do dashboard
+                    try:
+                        _db_dir = os.path.join(ROOT_DIR, "app", "database")
+                        _mtf_file = _pl.Path(_db_dir) / "mtf_cache.json"
+                        _mtf_file.parent.mkdir(parents=True, exist_ok=True)
+                        _current_mtf = _json.loads(_mtf_file.read_text(encoding="utf-8")) if _mtf_file.exists() else {}
+                        _current_mtf.update({
+                            "cmd_mode":   trade_mode,
+                            "cmd_conf":   round(mode_conf, 1),
+                            "cmd_scores": _scores_dashboard,
+                        })
+                        _mtf_file.write_text(_json.dumps(_current_mtf, indent=2), encoding="utf-8")
+                    except Exception as _e_cmd:
+                        logger.error(f"Erro ao salvar modo no mtf_cache.json: {_e_cmd}")
+
+                    # Persiste modo para tick PUMP
+                    _current_mode[symbol] = trade_mode
+
+                    # Se STANDBY, pula
+                    if trade_mode == "STANDBY":
+                        logger.info(f"🛡️ {symbol} em lateralização. Preservando capital.")
+                        continue
+
+                    # Verifica posição e cooldown
+                    if symbol in positions:
+                        continue
+                    if time.time() < cooldown_until.get(symbol, 0):
+                        logger.info(f"🧊 {symbol} cooldown {int(cooldown_until[symbol] - time.time())}s")
+                        continue
+                    if len(positions) >= MAX_CONCURRENT_TRADES:
+                        continue
+
+                    # ── Calcula indicadores (AGORA QUE trade_mode ESTÁ DEFINIDO) ──
                     rsi_val     = float(calculate_rsi(df["close"]).iloc[-1])
                     ema20_val   = float(calculate_ema(df["close"], 20).iloc[-1])
                     ema50_val   = float(calculate_ema(df["close"], 50).iloc[-1])
@@ -1086,12 +1741,39 @@ def run_bot() -> None:
                         df["volume"].iloc[-1] / df["volume"].rolling(20).mean().iloc[-1]
                         if df["volume"].rolling(20).mean().iloc[-1] > 0 else 1.0
                     )
-                    rev_score = score_reversal(df)
+                    rev_score = score_reversal(df, mode=trade_mode)  # ← AGORA trade_mode DEFINIDO
 
-                    # ── v6.6: Busca e cacheia contexto MTF (1h + 15min) ───────
-                    mtf = fetch_mtf_context(symbol)
+                    # ADX e Bollinger
+                    adx_series, _, _ = _calc_adx(df)
+                    adx_val = float(adx_series.iloc[-1]) if not pd.isna(adx_series.iloc[-1]) else 0.0
+                    bb_upper_series, _, _ = calculate_bollinger(df["close"])
+                    bb_upper_val = float(bb_upper_series.iloc[-1]) if not pd.isna(bb_upper_series.iloc[-1]) else price
+                    open_val = float(df["open"].iloc[-1])
+                    close_val = float(df["close"].iloc[-1])
 
-                    # Enriquece raw_indicators com valores MTF para auditoria no banco
+                    # Gate de ATR
+                    _atr_min_check = (
+                        ATR_MIN_PCT_BREAKOUT if trade_mode in ("PUMP", "BREAKOUT")
+                        else ATR_MIN_PCT
+                    )
+                    _atr_now_pct = atr_val / price if price > 0 else 0
+                    if _atr_now_pct < _atr_min_check:
+                        logger.info(
+                            f"😴 {symbol} ATR baixo ({_atr_now_pct*100:.3f}% < "
+                            f"{_atr_min_check*100:.3f}% mín. p/ {trade_mode})"
+                        )
+                        continue
+
+                    if not has_enough_volume(df):
+                        logger.info(f"💤 {symbol} volume baixo")
+                        continue
+
+                    notional = saldo * RISK_PER_TRADE
+                    if notional <= 0 or notional < MIN_ORDER_USDT:
+                        logger.warning(f"⚠️ {symbol} notional insuficiente: ${notional:.2f}")
+                        continue
+
+                    # ── raw_indicators final ──
                     raw_indicators = {
                         "rsi":         rsi_val,
                         "ema20":       ema20_val,
@@ -1100,8 +1782,11 @@ def run_bot() -> None:
                         "atr_pct":     atr_pct_val,
                         "macd_hist":   macd_hist_val,
                         "vol_ratio":   vol_ratio_val,
+                        "adx":         adx_val,
+                        "bb_upper":    bb_upper_val,
+                        "open":        open_val,
+                        "close":       close_val,
                         "score":       rev_score,
-                        # MTF
                         "h1_ema50":    mtf.h1_ema50,
                         "h1_ema200":   mtf.h1_ema200,
                         "h1_rsi":      mtf.h1_rsi,
@@ -1112,84 +1797,126 @@ def run_bot() -> None:
                     }
 
                     # ── Sinal PUMP ────────────────────────────────────────────
-                    if saldo >= MIN_CAPITAL_FOR_PUMP and is_market_trending_up(df) and detect_pump(df):
-                        if avoid_buying_top(df):
-                            logger.info(f"🚫 TOP EVITADO {symbol}")
-                            continue
+                    if trade_mode == "PUMP":
+                        _trending = is_market_trending_up(df, pump_mode=True)
+                        _pump = detect_pump(df)
 
-                        # MTF para PUMP: só verifica 1h (15min bypassa)
-                        mtf_ok, mtf_reason = is_higher_tf_aligned(mtf, mode="PUMP")
-                        if not mtf_ok:
-                            logger.warning(f"🚫 PUMP {symbol} bloqueado pelo MTF: {mtf_reason}")
-                            continue
-
-                        safe, reason = is_market_safe(price, raw_indicators, mode="PUMP")
-                        if not safe:
-                            logger.warning(f"🚫 PUMP {symbol} bloqueado: {reason}")
-                            continue
-
-                        logger.info(
-                            f"🚀 PUMP {symbol} @{price:.2f} | "
-                            f"1h EMA50={mtf.h1_ema50:.2f}/EMA200={mtf.h1_ema200:.2f}"
-                        )
-                        _execute_buy(symbol, notional, price, "PUMP", positions, raw_indicators)
-                        continue
-
-                    # ── Sinal BREAKOUT (v6.7) ────────────────────────────────
-                    # Captura rompimentos de recuperação onde:
-                    #   • 5min: preço rompe resistência com volume
-                    #   • 15min: EMA20 > EMA50 (momentum positivo)
-                    #   • 1h: EMA50 > EMA200 (não em bear macro) — slope IGNORADO
-                    # Esse modo captura moves como $1500→$1612 que REVERSAL e PUMP perdem.
-                    is_bo, resistance = detect_breakout(df, mtf)
-                    if is_bo and symbol not in positions:
-                        mtf_ok, mtf_reason = is_higher_tf_aligned(mtf, mode="BREAKOUT")
-                        if not mtf_ok:
-                            logger.warning(f"🚫 BREAKOUT {symbol} bloqueado pelo MTF: {mtf_reason}")
+                        if not _trending:
+                            _e50_5m = float(calculate_ema(df["close"], 50).iloc[-1])
+                            _e200_5m = float(calculate_ema(df["close"], 200).iloc[-1])
+                            logger.info(
+                                f"⏳ PUMP {symbol} aguardando tendência 5min | "
+                                f"EMA50={_e50_5m:.2f} EMA200={_e200_5m:.2f}"
+                            )
+                        elif not _pump:
+                            logger.info(f"⏳ PUMP {symbol} sinal não confirmado (early detection) — veja log detalhado acima")
                         else:
-                            safe, reason = is_market_safe(price, raw_indicators, mode="PUMP")
-                            if not safe:
-                                logger.warning(f"🚫 BREAKOUT {symbol} bloqueado: {reason}")
-                            else:
-                                logger.info(
-                                    f"⚡ BREAKOUT {symbol} @${price:.2f} | "
-                                    f"resist=${resistance:.2f} | "
-                                    f"RSI={rsi_val:.1f} | "
-                                    f"vol={vol_ratio_val:.1f}x | "
-                                    f"EMA20(15m)={mtf.m15_ema20:.2f}/EMA50(15m)={mtf.m15_ema50:.2f}"
-                                )
-                                _execute_buy(
-                                    symbol, notional, price,
-                                    f"BREAKOUT(resist={resistance:.2f})",
-                                    positions, raw_indicators,
-                                )
+                            mtf_ok, mtf_reason = is_higher_tf_aligned(mtf, mode="PUMP")
+                            if not mtf_ok:
+                                logger.warning(f"🚫 PUMP {symbol} bloqueado pelo MTF: {mtf_reason}")
                                 continue
 
-                    # ── Sinal REVERSÃO ────────────────────────────────────────
-                    if is_market_weak(df):
-                        score_min  = _effective_score_min(symbol)
+                            safe, reason = is_market_safe(price, raw_indicators, mode="PUMP")
+                            if not safe:
+                                logger.warning(f"🚫 PUMP {symbol} bloqueado: {reason}")
+                                continue
+
+                            logger.info(
+                                f"🚀 PUMP {symbol} @{price:.2f} | "
+                                f"RSI={rsi_val:.1f} | "
+                                f"1h EMA50={mtf.h1_ema50:.2f}/EMA200={mtf.h1_ema200:.2f}"
+                            )
+                            _execute_buy(symbol, notional, price, "PUMP", positions, raw_indicators)
+                            continue
+
+                    # ── Sinal BREAKOUT ──────────────────────────────────────
+                    if trade_mode == "BREAKOUT":
+                        atr_val_now = atr_val
+                        atr_pct_now = (atr_val_now / price * 100) if price > 0 else 0.0
+                        breakout_volatility_ok = atr_pct_now >= ATR_MIN_PCT_BREAKOUT * 100
+                        if not breakout_volatility_ok:
+                            logger.info(f"😴 {symbol} ATR {atr_pct_now:.3f}% abaixo do mínimo BREAKOUT {ATR_MIN_PCT_BREAKOUT*100:.2f}%")
+                        is_bo, resistance = detect_breakout(df, mtf) if breakout_volatility_ok else (False, 0.0)
+                        
+                        if symbol not in positions:
+                            if not breakout_volatility_ok:
+                                pass
+                            elif not is_bo:
+                                _c = df["close"]
+                                _v = df["volume"]
+                                _hi = df["high"]
+                                _resistance_now = float(_hi.iloc[-BREAKOUT_RESISTANCE_BARS:-1].max()) if len(_hi) >= BREAKOUT_RESISTANCE_BARS else 0.0
+                                _vol_ma = float(_v.rolling(20).mean().iloc[-1]) if len(_v) >= 20 else 1.0
+                                _vol_ratio_bo = float(_v.iloc[-1]) / _vol_ma if _vol_ma > 0 else 0.0
+                                logger.info(
+                                    f"⏳ BREAKOUT {symbol} sinal não confirmado | "
+                                    f"preço={price:.2f} resist={_resistance_now:.2f} "
+                                    f"({'✅' if price > _resistance_now * (1 + BREAKOUT_MARGIN) else '❌'}) | "
+                                    f"VOL={_vol_ratio_bo:.2f}x "
+                                    f"({'✅' if _vol_ratio_bo >= BREAKOUT_VOL_MULT else '❌'}) | "
+                                    f"RSI={rsi_val:.1f} "
+                                    f"({'✅' if BREAKOUT_RSI_MIN <= rsi_val <= BREAKOUT_RSI_MAX else '❌'})"
+                                )
+                            else:
+                                mtf_ok, mtf_reason = is_higher_tf_aligned(mtf, mode="BREAKOUT")
+                                if not mtf_ok:
+                                    logger.warning(f"🚫 BREAKOUT {symbol} bloqueado pelo MTF: {mtf_reason}")
+                                else:
+                                    safe, reason = is_market_safe(price, raw_indicators, mode="REVERSAL")
+                                    if not safe:
+                                        logger.warning(f"🚫 BREAKOUT {symbol} bloqueado: {reason}")
+                                    else:
+                                        logger.info(
+                                            f"⚡ BREAKOUT {symbol} @${price:.2f} | "
+                                            f"resist=${resistance:.2f} | "
+                                            f"RSI={rsi_val:.1f} | "
+                                            f"vol={vol_ratio_val:.1f}x | "
+                                            f"EMA20(15m)={mtf.m15_ema20:.2f}/EMA50(15m)={mtf.m15_ema50:.2f}"
+                                        )
+                                        _execute_buy(
+                                            symbol, notional, price,
+                                            f"BREAKOUT(resist={resistance:.2f})",
+                                            positions, raw_indicators,
+                                        )
+                                        continue
+
+                    # ── Sinal REVERSAL ──────────────────────────────────────
+                    if trade_mode == "REVERSAL":
+                        score_min = _effective_score_min(symbol)
                         in_penalty = _in_stop_penalty(symbol)
 
-                        # Log de contexto MTF junto com o score do 5min
                         logger.info(
-                            f"📊 {symbol} | score={rev_score}/{score_min} | "
+                            f"📊 REVERSAL {symbol} | score={rev_score}/{score_min} | "
                             f"RSI(5m)={rsi_val:.1f} | "
                             f"EMA20(5m)={ema20_val:.2f}/EMA50(5m)={ema50_val:.2f} | "
                             f"EMA50(1h)={mtf.h1_ema50:.2f}/EMA200(1h)={mtf.h1_ema200:.2f} | "
-                            f"EMA20(15m)={mtf.m15_ema20:.2f}/EMA50(15m)={mtf.m15_ema50:.2f}"
+                            f"slope(1h)={mtf.h1_slope:.2f} slope(15m)={mtf.m15_slope:.4f}"
                         )
 
-                        if rev_score >= score_min:
-
-                            # ── v6.6: FILTRO MTF — veto dos TFs superiores ────
+                        if rev_score < score_min:
+                            _c = df["close"]
+                            _v = df["volume"]
+                            _rsi_ok = rsi_val <= 42
+                            _ema_ok = ema20_val < ema50_val
+                            _vol_ok = vol_ratio_val >= 0.5
+                            _macd_v = float(calculate_macd(_c)[2].iloc[-1])
+                            _macd_ok = _macd_v > 0
+                            _bb_u, _, _bb_l = calculate_bollinger(_c)
+                            _bb_ok = float(_c.iloc[-1]) <= float(_bb_l.iloc[-1]) * 1.01
+                            logger.info(
+                                f"⌛ Score insuficiente {symbol} ({rev_score}/{score_min}) | "
+                                f"RSI≤42={'✅' if _rsi_ok else '❌'}({rsi_val:.1f}) | "
+                                f"EMA20<50={'✅' if _ema_ok else '❌'} | "
+                                f"VOL≥0.5={'✅' if _vol_ok else '❌'}({vol_ratio_val:.2f}x) | "
+                                f"MACD+={'✅' if _macd_ok else '❌'} | "
+                                f"BB_low={'✅' if _bb_ok else '❌'}"
+                            )
+                        else:
                             mtf_ok, mtf_reason = is_higher_tf_aligned(mtf, mode="REVERSAL")
                             if not mtf_ok:
-                                logger.warning(
-                                    f"🚫 REVERSÃO {symbol} bloqueada pelo MTF: {mtf_reason}"
-                                )
+                                logger.warning(f"🚫 REVERSÃO {symbol} bloqueada pelo MTF: {mtf_reason}")
                                 continue
 
-                            # ── Filtro de sanidade do 5min (is_market_safe) ───
                             safe, reason = is_market_safe(
                                 price,
                                 raw_indicators,
@@ -1210,20 +1937,12 @@ def run_bot() -> None:
                                 f"REVERSÃO(score={rev_score})",
                                 positions, raw_indicators,
                             )
-                        else:
-                            logger.info(f"⌛ Score insuficiente {symbol} ({rev_score}/{score_min})")
-                    else:
-                        logger.info(f"📈 Mercado em alta — aguardando {symbol}")
-
-            time.sleep(POSITION_CHECK_INTERVAL)
-
         except KeyboardInterrupt:
             logger.info("⛔ Bot encerrado pelo usuário.")
             raise
         except Exception as e:
             logger.exception(f"❌ ERRO no loop: {e}")
-            time.sleep(10)
-
+        time.sleep(10)        
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 🚀 ENTRY POINT

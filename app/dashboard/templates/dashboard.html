@@ -1,375 +1,16 @@
-{# templates/dashboard.html — AmtechBot v6.4 ETH (Cyberpunk/Neon — Bootstrap 5) #}
 <!DOCTYPE html>
 <html lang="pt-BR" data-bs-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AmtechBot v6.4 ETH — Dashboard</title>
+  <title>AmtechBot</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Exo+2:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='img/favicon.ico') }}?v=2">
   <input type="hidden" id="csrf_token" value="{{ csrf_token() }}">
-  <style>
-    /* ══ 1. CSS CUSTOM PROPERTIES ══════════════════════════════ */
-    :root {
-      --bg0:#030712; --bg1:#080f1e; --bg2:#0d1828; --bg3:#112035; --bg4:#162840;
-      --cyan:#00ffff; --cyan-dim:#00c8d4; --cyan-glow:rgba(0,245,255,.18); --cyan-line:rgba(0,245,255,.35);
-      --magenta:#ff2d78; --magenta-dim:#cc1a55; --magenta-glow:rgba(255,45,120,.18);
-      --green:#00ff88; --green-dim:#00cc6a; --green-glow:rgba(0,255,136,.15);
-      --red:#ff3e6c; --red-dim:#cc1a42; --red-glow:rgba(255,62,108,.15);
-      --yellow:#f5c518; --yellow-dim:#c49a10; --yellow-glow:rgba(245,197,24,.15);
-      --purple:#b060ff; --purple-glow:rgba(176,96,255,.18);
-      --text1:#e2eeff; --text2:#8aa0c0; --text3:#3a5070;
-      --font-mono:'Share Tech Mono',monospace;
-      --font-ui:'Exo 2',sans-serif;
-      --border:rgba(0,245,255,.12); --border-hot:rgba(0,245,255,.45);
-      --card-bg:rgba(8,15,30,.85); --card-blur:blur(12px);
-      --radius:4px; --radius-lg:6px;
-    }
-
-    /* ══ 2. BASE ════════════════════════════════════════════════ */
-    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-    html,body{height:100%;background:var(--bg0);color:var(--text1);font-family:var(--font-ui);font-size:13px;overflow-x:hidden}
-
-    /* Scanlines */
-    body::before{content:'';position:fixed;inset:0;
-      background:repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,0,0,.08) 2px,rgba(0,0,0,.08) 4px);
-      pointer-events:none;z-index:9999}
-
-    /* Atmospheric glow bg */
-    body::after{content:'';position:fixed;inset:0;
-      background:radial-gradient(ellipse at 20% 50%,rgba(0,245,255,.04) 0%,transparent 60%),
-                 radial-gradient(ellipse at 80% 20%,rgba(176,96,255,.04) 0%,transparent 50%),
-                 radial-gradient(ellipse at 60% 80%,rgba(255,45,120,.03) 0%,transparent 50%);
-      pointer-events:none;z-index:0}
-
-    /* ══ 3. SCROLLBAR ══════════════════════════════════════════ */
-    ::-webkit-scrollbar{width:4px;height:4px}
-    ::-webkit-scrollbar-track{background:var(--bg1)}
-    ::-webkit-scrollbar-thumb{background:var(--cyan-dim);border-radius:2px}
-
-    /* ══ 4. HEADER ═════════════════════════════════════════════ */
-    .header{
-      display:flex;align-items:center;justify-content:space-between;
-      padding:0 16px;height:50px;
-      background:linear-gradient(90deg,var(--bg1) 0%,#0a1525 50%,var(--bg1) 100%);
-      border-bottom:1px solid var(--border-hot);
-      box-shadow:0 0 20px rgba(0,245,255,.1),0 2px 40px rgba(0,0,0,.6);
-      position:sticky;top:0;z-index:200;
-    }
-    /* Animated border line */
-    .header::before{content:'';position:absolute;bottom:-1px;left:0;right:0;height:1px;
-      background:linear-gradient(90deg,transparent,var(--cyan),var(--purple),var(--cyan),transparent);
-      background-size:200%;animation:borderFlow 4s linear infinite}
-    @keyframes borderFlow{0%{background-position:-200% center}100%{background-position:200% center}}
-
-    /* Logo */
-    .logo{font-family:var(--font-ui);font-size:1.4rem;font-weight:800;letter-spacing:2px}
-    .amtech{color:var(--cyan);text-shadow:0 0 12px var(--cyan)}
-    .bot{color:#fff;text-shadow:0 0 8px var(--cyan),0 0 20px rgba(0,245,255,.5)}
-    .eth-logo{color:var(--cyan);font-size:1rem;margin-left:3px;opacity:.7}
-
-    /* Price */
-    .header-price{font-family:var(--font-mono);font-size:20px;font-weight:700;color:var(--cyan);
-      text-shadow:0 0 16px var(--cyan),0 0 40px rgba(0,245,255,.5);letter-spacing:1px}
-    .header-change{font-family:var(--font-mono);font-size:11px;letter-spacing:1px}
-    .header-change.pos{color:var(--green);text-shadow:0 0 8px var(--green)}
-    .header-change.neg{color:var(--red);text-shadow:0 0 8px var(--red)}
-
-    /* Header stats */
-    .hstat-label{color:var(--cyan);font-size:8px;letter-spacing:1.5px;font-family:var(--font-mono)}
-    .hstat-val{font-family:var(--font-mono);font-size:11px;color:var(--text1);margin-right:4px}
-
-    /* Badges */
-    .live-badge,.demo-badge{font-family:var(--font-mono);font-size:9px;letter-spacing:2px;padding:3px 7px;border-radius:2px;font-weight:800}
-    .live-badge{background:var(--green-glow);color:var(--green);border:1px solid var(--green);box-shadow:0 0 8px var(--green-glow);animation:pulseGreen 2s ease-in-out infinite}
-    .demo-badge{background:var(--yellow-glow);color:var(--yellow);border:1px solid var(--yellow)}
-    @keyframes pulseGreen{0%,100%{box-shadow:0 0 6px rgba(0,255,136,.4)}50%{box-shadow:0 0 18px rgba(0,255,136,.8)}}
-
-    /* Conn dot */
-    .conn-dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex-shrink:0}
-    .conn-dot.on{background:var(--green);box-shadow:0 0 8px var(--green);animation:pulseGreen 1.5s ease-in-out infinite}
-    .conn-dot.off{background:var(--text3)}
-
-    /* Bot toggle */
-    #btn-bot-toggle{
-      cursor:pointer;background:transparent;
-      border:1px solid var(--cyan);color:var(--cyan);
-      padding:5px 14px;font-family:var(--font-mono);font-size:10px;
-      border-radius:20px;letter-spacing:1px;transition:all .3s;
-    }
-    #btn-bot-toggle.on{border-color:var(--green);color:var(--green);box-shadow:0 0 8px var(--green)}
-    #btn-bot-toggle.off{border-color:var(--red);color:var(--red);box-shadow:0 0 5px var(--red)}
-
-    /* Logout */
-    #logoutBtn{
-      background:transparent;border:1px solid var(--red);color:var(--red);
-      padding:5px 12px;border-radius:2px;font-family:var(--font-mono);font-size:10px;
-      font-weight:700;text-transform:uppercase;cursor:pointer;transition:all .3s;
-      box-shadow:0 0 8px rgba(255,62,108,.4);letter-spacing:1px
-    }
-    #logoutBtn:hover{background:var(--red);color:#fff;box-shadow:0 0 15px rgba(255,62,108,.8)}
-
-    .btn-admin-link{
-      background:transparent;border:1px solid var(--cyan-line);color:var(--cyan);
-      padding:5px 12px;border-radius:2px;font-family:var(--font-mono);font-size:10px;
-      text-decoration:none;transition:all .3s;letter-spacing:1px;
-    }
-    .btn-admin-link:hover{background:var(--cyan-glow);color:var(--cyan)}
-
-    /* ══ 5. TICKER BAR ═════════════════════════════════════════ */
-    .market-ticker-bar{
-      display:flex;align-items:center;gap:0;
-      padding:0 16px;height:36px;
-      background:rgba(0,0,0,.5);border-bottom:1px solid var(--border-hot);
-      font-family:var(--font-mono);font-size:11px;color:var(--text1);
-      overflow-x:auto;
-    }
-    .ticker-item{display:flex;align-items:center;gap:8px;padding:0 16px;white-space:nowrap;border-right:1px solid var(--border)}
-    .ticker-item:first-child{padding-left:0}
-    .ticker-item:last-child{border-right:none}
-    .t-label{color:var(--text2);font-size:9px;letter-spacing:.5px}
-    .ticker-item b{color:var(--cyan);font-size:12px}
-
-    /* ══ 6. TABS ════════════════════════════════════════════════ */
-    .tabs-nav{
-      display:flex;gap:0;background:var(--bg1);
-      border-bottom:1px solid var(--border);padding:0 12px;
-      position:sticky;top:50px;z-index:190;
-    }
-    .tab-btn{
-      font-family:var(--font-mono);font-size:12px;letter-spacing:2px;text-transform:uppercase;
-      padding:10px 16px;background:transparent;border:none;
-      border-bottom:2px solid transparent;color:var(--text2);
-      cursor:pointer;transition:all .2s;display:flex;align-items:center;gap:6px;
-    }
-    .tab-btn:hover{color:var(--cyan)}
-    .tab-btn.active{color:var(--cyan);border-bottom-color:var(--cyan);text-shadow:0 0 10px var(--cyan)}
-    .tab-btn.active::after{content:'';position:absolute;bottom:-1px;left:0;right:0;height:1px;
-      background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
-    .tab-btn{position:relative}
-    .tab-content{display:none}
-    .tab-content.active-content{display:block}
-
-    /* ══ 7. CARDS ══════════════════════════════════════════════ */
-    .card{
-      background:rgba(12,17,30,.85);
-      border:1px solid rgba(0,245,255,.2);
-      border-radius:2px;position:relative;
-      backdrop-filter:blur(10px);
-    }
-    .card:hover{border-color:var(--cyan);box-shadow:0 0 20px rgba(0,212,255,.2),inset 0 0 10px rgba(0,212,255,.05)}
-
-    /* Corner decorations */
-    .card::before{content:'';position:absolute;top:-2px;left:-2px;width:12px;height:12px;
-      border-top:2px solid var(--cyan);border-left:2px solid var(--cyan);pointer-events:none}
-    .card::after{content:'';position:absolute;bottom:-2px;right:-2px;width:12px;height:12px;
-      border-bottom:2px solid var(--cyan);border-right:2px solid var(--cyan);pointer-events:none}
-
-    .card-title{
-      color:var(--cyan);font-family:var(--font-mono);font-size:9px;
-      letter-spacing:2px;text-transform:uppercase;
-      padding:10px 12px 8px;margin-bottom:0;
-      border-bottom:1px solid rgba(0,245,255,.1);
-      display:flex;justify-content:space-between;align-items:center;
-    }
-    .card-body{padding:12px}
-
-    /* ══ 8. MARKET BAR ═════════════════════════════════════════ */
-    .market-bar{
-      display:flex;align-items:center;
-      background:var(--bg1);border-radius:var(--radius);
-      height:56px;position:relative;overflow:hidden;flex-shrink:0;
-      border:1px solid var(--border-hot);
-    }
-    .market-bar::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;
-      background:linear-gradient(90deg,var(--magenta),var(--cyan),var(--purple),var(--magenta));
-      background-size:200%;animation:marketFlow 3s linear infinite}
-    @keyframes marketFlow{0%{background-position:0% center}100%{background-position:200% center}}
-
-    .market-item{display:flex;flex-direction:column;align-items:center;gap:2px;flex:1;justify-content:center;min-width:80px}
-    .market-icon{font-size:12px}
-    .market-label{font-family:var(--font-mono);font-size:8px;letter-spacing:1.2px;color:var(--text2);text-transform:uppercase}
-    .market-value{font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--cyan);text-shadow:0 0 8px var(--cyan);letter-spacing:.5px}
-    .market-divider{width:1px;height:20px;background:var(--border);flex-shrink:0}
-
-    /* ══ 9. STATS / PNL ════════════════════════════════════════ */
-    .pnl-big{text-align:center;padding:8px 0 12px;position:relative}
-    .pnl-label{font-family:var(--font-mono);font-size:8px;letter-spacing:3px;color:var(--text2);text-transform:uppercase;margin-bottom:2px}
-    .pnl-val{font-family:var(--font-mono);font-size:24px;font-weight:700;letter-spacing:1px}
-    .pnl-sub{font-size:9px;color:var(--text2);letter-spacing:2px;font-family:var(--font-mono)}
-
-    .stat-row{display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.03)}
-    .stat-row:last-child{border-bottom:none}
-    .stat-key{font-size:10px;color:var(--text2);font-family:var(--font-mono);letter-spacing:.5px}
-    .stat-val{font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:1px}
-
-    .wr-bar-bg{margin-top:8px;height:3px;background:var(--bg3);border-radius:2px;overflow:hidden}
-    .wr-bar-fill{height:100%;background:linear-gradient(90deg,var(--cyan),var(--green));border-radius:2px;box-shadow:0 0 6px var(--cyan);transition:width .5s}
-
-    /* Glow utilities */
-    .glow-green{color:var(--green)!important;text-shadow:0 0 8px var(--green)}
-    .glow-red{color:var(--red)!important;text-shadow:0 0 8px var(--red)}
-    .glow-cyan{color:var(--cyan)!important;text-shadow:0 0 8px var(--cyan)}
-    .glow-yellow{color:var(--yellow)!important;text-shadow:0 0 8px var(--yellow)}
-
-    /* ══ 10. POSIÇÃO ABERTA ════════════════════════════════════ */
-    #posContainer{max-height:320px;overflow-y:auto;padding-right:2px}
-    .pos-empty{text-align:center;color:var(--text3);font-family:var(--font-mono);font-size:10px;letter-spacing:1px;padding:14px 0}
-    .pos-entry{border:1px solid var(--border);border-radius:var(--radius);padding:8px;background:rgba(0,245,255,.03);margin-bottom:6px}
-    .pos-sym{font-family:var(--font-mono);font-size:12px;color:var(--cyan);font-weight:700;letter-spacing:1px}
-    .pos-mode{font-size:9px;color:var(--text2);letter-spacing:1px;font-family:var(--font-mono)}
-    .pos-pnl{font-family:var(--font-mono);font-size:16px;font-weight:700;margin:4px 0}
-    .pos-detail-row{display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:9px;padding:2px 0;color:var(--text2)}
-    .pos-detail-row span:last-child{color:var(--text1)}
-    .pos-progress-bg{height:4px;background:var(--bg3);border-radius:2px;overflow:hidden;margin-top:6px}
-    .pos-progress-fill{height:100%;border-radius:2px;transition:width .5s}
-    .pos-progress-label{display:flex;justify-content:space-between;font-size:8px;color:var(--text3);font-family:var(--font-mono);margin-bottom:3px;margin-top:6px}
-
-    /* ══ 11. FILTROS ═══════════════════════════════════════════ */
-    .filter-row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.03)}
-    .filter-row:last-child{border-bottom:none}
-    .filter-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
-    .filter-dot.on{background:var(--green);box-shadow:0 0 5px var(--green)}
-    .filter-dot.off{background:var(--red);box-shadow:0 0 5px var(--red)}
-    .filter-dot.neutral{background:var(--text3)}
-    .filter-name{font-family:var(--font-mono);font-size:10px;color:var(--text2);letter-spacing:.3px}
-    .filter-val{font-family:var(--font-mono);font-size:10px;font-weight:700}
-
-    /* ══ 12. SCORE / SIGNAL ════════════════════════════════════ */
-    .score-big{text-align:center;padding:10px 0 14px}
-    .score-num{font-family:var(--font-mono);font-size:52px;font-weight:900;line-height:1;letter-spacing:-2px;transition:color .3s}
-    .score-denom{font-size:18px;color:var(--text2);font-weight:400}
-    .score-label{font-size:9px;color:var(--text2);letter-spacing:1.5px;font-family:var(--font-mono);margin-top:4px}
-
-    .signal-badge{display:inline-block;font-family:var(--font-mono);font-size:9px;letter-spacing:1.5px;padding:4px 10px;border-radius:2px;margin-top:8px;font-weight:700;text-transform:uppercase}
-    .signal-wait{background:var(--yellow-glow);color:var(--yellow);border:1px solid var(--yellow-dim);box-shadow:0 0 8px var(--yellow-glow)}
-    .signal-buy,.signal-enter{background:var(--green-glow);color:var(--green);border:1px solid var(--green-dim);box-shadow:0 0 12px var(--green-glow);animation:pulseGreen 1.5s ease-in-out infinite}
-    .signal-no{background:var(--red-glow);color:var(--red);border:1px solid var(--red-dim)}
-    .signal-pump{background:var(--cyan-glow);color:var(--cyan);border:1px solid var(--cyan-dim)}
-
-    .strength-bar-bg{height:3px;background:var(--bg3);border-radius:2px;overflow:hidden}
-    .strength-bar-fill{height:100%;background:linear-gradient(90deg,var(--cyan),var(--green));border-radius:2px;box-shadow:0 0 4px var(--cyan);transition:width .5s}
-
-    .score-row{display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.03)}
-    .score-item{display:flex;align-items:center;gap:7px;font-size:10px;color:var(--text2);font-family:var(--font-mono);letter-spacing:.3px}
-    .score-dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex-shrink:0}
-    .dot-on{background:var(--green);box-shadow:0 0 6px var(--green)}
-    .dot-off{background:var(--text3)}
-
-    /* ══ 13. INDICADORES ═══════════════════════════════════════ */
-    .ind-row{display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.03)}
-    .ind-row:last-child{border-bottom:none}
-    .ind-name{font-family:var(--font-mono);font-size:9px;color:var(--text2);letter-spacing:.5px}
-    .ind-val{font-family:var(--font-mono);font-size:10px;font-weight:700;color:var(--text1)}
-
-    .rsi-meter{height:4px;background:linear-gradient(90deg,var(--green),var(--yellow),var(--red));border-radius:2px;position:relative;margin:6px 0 2px;box-shadow:0 0 6px rgba(0,245,255,.1)}
-    .rsi-needle{position:absolute;top:-3px;width:2px;height:10px;background:var(--cyan);border-radius:1px;transform:translateX(-50%);box-shadow:0 0 6px var(--cyan);transition:left .5s}
-
-    .atr-badge{font-family:var(--font-mono);font-size:8px;letter-spacing:1px;padding:1px 5px;border-radius:2px;font-weight:700}
-    .atr-ok{background:var(--green-glow);color:var(--green);border:1px solid var(--green-dim)}
-    .atr-low{background:var(--red-glow);color:var(--red);border:1px solid var(--red-dim)}
-    .atr-high{background:var(--yellow-glow);color:var(--yellow);border:1px solid var(--yellow-dim)}
-
-    .bb-row{display:flex;gap:4px;margin-top:6px}
-    .bb-cell{flex:1;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:5px 6px;text-align:center}
-    .bb-cell-label{font-family:var(--font-mono);font-size:7px;color:var(--text3);letter-spacing:1px;margin-bottom:2px}
-    .bb-cell-val{font-family:var(--font-mono);font-size:9px;font-weight:700}
-
-    /* ══ 14. HISTÓRICO ═════════════════════════════════════════ */
-    .hist-stat-card{background:var(--card-bg);border:1px solid var(--border);border-radius:var(--radius);padding:12px 16px;flex:1;min-width:110px;position:relative}
-    .hist-stat-card::before{content:'';position:absolute;top:-1px;left:-1px;width:8px;height:8px;border-top:1px solid var(--cyan);border-left:1px solid var(--cyan)}
-    .hist-stat-label{font-family:var(--font-mono);font-size:8px;color:var(--text2);letter-spacing:1.5px;text-transform:uppercase;margin-bottom:4px}
-    .hist-stat-val{font-family:var(--font-mono);font-size:28px;font-weight:700;line-height:1}
-
-    .hist-table{width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:10px}
-    .hist-table th{color:var(--text2);font-size:8px;letter-spacing:1.5px;text-transform:uppercase;padding:7px 10px;text-align:left;border-bottom:1px solid var(--border);background:rgba(0,245,255,.03)}
-    .hist-table td{padding:6px 10px;border-bottom:1px solid rgba(255,255,255,.03);color:var(--text1)}
-    .hist-table tr:hover td{background:rgba(0,245,255,.04)}
-    .hist-buy{color:var(--green)!important}
-    .hist-sell{color:var(--red)!important}
-
-    /* ══ 15. CONFIG / SLIDERS ══════════════════════════════════ */
-    .config-wrap{padding:16px;display:flex;justify-content:center}
-    .config-card{width:100%;max-width:520px;background:var(--card-bg);border:1px solid var(--border);border-radius:var(--radius-lg);backdrop-filter:var(--card-blur);position:relative;overflow:hidden}
-    .config-card::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,var(--cyan-line),transparent)}
-
-    .balance-val{font-family:var(--font-mono);font-size:26px;font-weight:700;color:var(--cyan);text-shadow:0 0 16px var(--cyan);text-align:center;padding:10px 0 4px;letter-spacing:2px}
-
-    .cfg-row{margin-bottom:14px;padding:0 16px}
-    .cfg-label-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
-    .cfg-name{font-family:var(--font-mono);font-size:10px;color:var(--text2);letter-spacing:.5px}
-    .cfg-val{font-family:var(--font-mono);font-size:11px;font-weight:700}
-
-    .cfg-slider{-webkit-appearance:none;width:100%;height:3px;border-radius:2px;outline:none;cursor:pointer;background:var(--bg3)}
-    .cfg-slider::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;cursor:pointer;transition:transform .15s}
-    .cfg-slider::-webkit-slider-thumb:hover{transform:scale(1.3)}
-    .slider-red::-webkit-slider-thumb{background:var(--red);box-shadow:0 0 6px var(--red)}
-    .slider-green::-webkit-slider-thumb{background:var(--green);box-shadow:0 0 6px var(--green)}
-    .slider-cyan::-webkit-slider-thumb{background:var(--cyan);box-shadow:0 0 6px var(--cyan)}
-    .slider-yellow::-webkit-slider-thumb{background:var(--yellow);box-shadow:0 0 6px var(--yellow)}
-    .slider-red{accent-color:var(--red)}.slider-green{accent-color:var(--green)}.slider-cyan{accent-color:var(--cyan)}.slider-yellow{accent-color:var(--yellow)}
-
-    .cfg-btn{
-      width:100%;margin:8px 0;padding:11px;
-      background:linear-gradient(90deg,rgba(0,245,255,.1),rgba(176,96,255,.1));
-      border:1px solid var(--cyan-line);border-radius:var(--radius);
-      color:var(--cyan);font-family:var(--font-mono);font-size:11px;
-      letter-spacing:2px;text-transform:uppercase;cursor:pointer;
-      transition:all .2s;text-shadow:0 0 8px var(--cyan);
-    }
-    .cfg-btn:hover{background:linear-gradient(90deg,rgba(0,245,255,.2),rgba(176,96,255,.2));box-shadow:0 0 16px var(--cyan-glow);transform:translateY(-1px)}
-
-    /* ══ 16. API TAB ═══════════════════════════════════════════ */
-    .api-layout{display:flex;justify-content:center;align-items:flex-start;padding:20px;width:100%}
-    .api-box{width:100%;max-width:500px;background:#0d1320;padding:25px;border-radius:12px;border:1px solid #1e2d45;box-shadow:0 4px 15px rgba(0,0,0,.3);position:relative}
-    .api-box::before{content:'';position:absolute;top:-1px;left:-1px;width:12px;height:12px;border-top:1px solid var(--cyan);border-left:1px solid var(--cyan)}
-    .api-box::after{content:'';position:absolute;bottom:-1px;right:-1px;width:12px;height:12px;border-bottom:1px solid var(--cyan);border-right:1px solid var(--cyan)}
-
-    .api-notice{background:rgba(245,197,24,.1);border:1px solid var(--yellow);color:var(--yellow);padding:12px;border-radius:6px;font-size:12px;margin-bottom:20px;line-height:1.4;font-family:var(--font-mono)}
-    .api-field-label{color:var(--text2);font-size:10px;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:5px;display:block;font-family:var(--font-mono)}
-    .api-field-input{width:100%;padding:10px 12px;background:#131d2f;border:1px solid #1e2d45;border-radius:4px;color:#fff;margin-bottom:14px;font-family:var(--font-mono);font-size:12px;outline:none;transition:border-color .2s}
-    .api-field-input:focus{border-color:var(--cyan)}
-    .api-pw-wrap{position:relative}
-    .api-pw-toggle{position:absolute;right:10px;top:10px;background:none;border:none;color:var(--text2);cursor:pointer}
-    .api-btn-row{display:flex;gap:10px;margin-top:20px}
-    .api-btn{flex:1;padding:11px;border-radius:4px;border:none;cursor:pointer;font-weight:700;transition:all .2s;font-family:var(--font-mono);font-size:11px;letter-spacing:1px}
-    .api-btn:hover{opacity:.9;transform:translateY(-1px)}
-    .api-btn-save{background:var(--green);color:#000;box-shadow:0 0 10px var(--green-glow)}
-    .api-btn-test{background:var(--cyan);color:#000;box-shadow:0 0 10px var(--cyan-glow)}
-    .api-btn-2fa{background:transparent;color:var(--purple);border:1px solid var(--purple)!important;box-shadow:0 0 8px var(--purple-glow)}
-    .api-msg{text-align:center;margin-top:10px;font-size:12px;min-height:20px;font-family:var(--font-mono)}
-
-    /* ══ 17. MODAIS ════════════════════════════════════════════ */
-    .modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.95);z-index:99999;justify-content:center;align-items:center}
-    .modal-overlay.show{display:flex}
-    .modal-content-cyber{background:#0d1320;padding:30px;border-radius:8px;border:1px solid var(--cyan-line);text-align:center;color:white;max-width:400px;width:90%;position:relative}
-    .modal-content-cyber::before{content:'';position:absolute;top:-1px;left:-1px;width:12px;height:12px;border-top:1px solid var(--cyan);border-left:1px solid var(--cyan)}
-    .modal-content-cyber::after{content:'';position:absolute;bottom:-1px;right:-1px;width:12px;height:12px;border-bottom:1px solid var(--cyan);border-right:1px solid var(--cyan)}
-
-    #qrCodeContainer{display:flex!important;justify-content:center;align-items:center;margin:16px auto;padding:15px;background:white;border-radius:8px;width:fit-content}
-
-    /* Feedback modal */
-    #feedbackModal{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;justify-content:center;align-items:center;z-index:9999}
-
-    /* ══ 18. CHART ═════════════════════════════════════════════ */
-    #tvChart{width:100%;min-height:300px;height:320px}
-    .chart-wrap{flex:1;min-height:0;display:flex;flex-direction:column}
-
-    /* ══ 19. TOAST ═════════════════════════════════════════════ */
-    #toast-area{position:fixed;bottom:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:8px}
-    .toast-msg{background:#0d1320;border:1px solid var(--border);border-radius:4px;padding:12px 16px;font-size:12px;display:flex;align-items:center;gap:10px;font-family:var(--font-mono);min-width:260px;max-width:360px}
-    .toast-msg.ok{border-color:var(--green-dim);color:var(--green)}
-    .toast-msg.err{border-color:var(--red-dim);color:var(--red)}
-    .toast-msg.info{border-color:var(--cyan-dim);color:var(--cyan)}
-    @keyframes slideIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
-    .toast-msg{animation:slideIn .25s ease}
-
-    /* ══ MISC ══════════════════════════════════════════════════ */
-    .cfg-divider{border:none;border-top:1px solid var(--border);margin:10px 16px}
-    .entry-glow{color:#fff!important;text-shadow:0 0 10px #00ffcc,0 0 20px #00ffcc;border:1px solid #00ffcc!important;box-shadow:0 0 20px rgba(0,255,204,.4)!important;animation:pulseGreen 1.5s ease-in-out infinite!important}
-    #posContainer .pos-entry:hover{border-color:var(--cyan-dim)}
-  </style>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/mobile.css') }}">
 </head>
 <body>
 
@@ -378,8 +19,11 @@
   <div class="d-flex align-items-center gap-3">
     <div class="logo"><span class="amtech">AmTech</span><span class="bot">BOT</span><span class="eth-logo">ETH</span></div>
     <span id="modeBadge" class="demo-badge">DEMO</span>
-    <span class="conn-dot off" id="connDot"></span>
-    <button id="btn-bot-toggle" class="off">⬛ INICIAR BOT</button>
+    <div class="d-flex align-items-center gap-2">
+      <div class="conn-dot off" id="connDot"></div>
+      <span style="font-size:10px;color:var(--text2);letter-spacing:1px;" id="connStatus"></span>
+</div>
+    <button id="btn-bot-toggle" class="off">🟢 INICIAR BOT</button>
   </div>
 
   <div class="d-flex align-items-center gap-3">
@@ -402,17 +46,6 @@
   </div>
 </div>
 
-<!-- ══ TICKER BAR ═══════════════════════════════════════════════════════════ -->
-<div class="market-ticker-bar">
-  <div class="ticker-item"><span class="t-label">💸 VARIAÇÃO 24H</span><b id="tickerChange">--</b></div>
-  <div class="ticker-item"><span class="t-label">💵 ÍNDICE</span>      <b id="tickerIndex">--</b></div>
-  <div class="ticker-item"><span class="t-label">📈 MÁX 24H</span>     <b id="tickerHigh">--</b></div>
-  <div class="ticker-item"><span class="t-label">📉 MÍN 24H</span>     <b id="tickerLow">--</b></div>
-  <div class="ticker-item"><span class="t-label">📊 VOL ETH</span>      <b id="tickerVol">--</b></div>
-  <div class="ticker-item"><span class="t-label">🕐 </span>   <b id="lastUpd" style="color:var(--text2);font-size:10px;">--</b></div>
-</div>
-
-<!-- ══ TABS ════════════════════════════════════════════════════════════════ -->
 <div class="tabs-nav" id="tabsNav">
   <button class="tab-btn active" data-tab="tab-dashboard">// DASHBOARD </button>
   <button class="tab-btn" data-tab="tab-history">// HISTÓRICO </button>
@@ -422,151 +55,223 @@
 
 <!-- ══ TAB 1 — DASHBOARD ════════════════════════════════════════════════════ -->
 <div id="tab-dashboard" class="tab-content active-content">
-  <div class="p-2">
-    <div class="row g-2">
 
-      <!-- COL ESQUERDA -->
-      <div class="col-xl-3 col-lg-4 d-flex flex-column gap-2">
+  <!-- ── LINHA SUPERIOR (flex:1 — cresce para preencher) ── -->
+  <div class="dash-top">
 
-        <!-- Estatísticas -->
-        <div class="card">
-          <div class="card-title">📊 ESTATÍSTICAS</div>
-          <div class="card-body">
-            <div class="pnl-big">
-              <div class="pnl-label">HOJE PnL</div>
-              <div class="pnl-val glow-cyan" id="todayPnl">—</div>
-              <div class="pnl-sub">USDT</div>
-            </div>
-            <div class="stat-row"><span class="stat-key">🟢 WINS</span>        <span class="stat-val glow-green" id="wins">—</span></div>
-            <div class="stat-row"><span class="stat-key">🔴 LOSSES</span>      <span class="stat-val glow-red"   id="losses">—</span></div>
-            <div class="stat-row"><span class="stat-key">🎯 TOTAL TRADES</span><span class="stat-val"           id="totalTrades">—</span></div>
-            <div class="stat-row"><span class="stat-key">⚖️ WIN RATE</span>    <span class="stat-val glow-cyan" id="winRate">—</span></div>
-            <div class="wr-bar-bg"><div class="wr-bar-fill" id="wrBar" style="width:0%"></div></div>
+    <!-- COL ESQUERDA -->
+    <div class="dcol-left" id="colLeft">
+      <div class="card draggable-card">
+        <div class="card-title drag-handle"><span>▸ ESTATÍSTICAS</span><span style="font-size:8px;color:var(--text3);letter-spacing:1px;margin-left:auto;">SESSION</span><span class="drag-icon" style="margin-left:8px;">⠿</span></div>
+        <div class="card-body" style="padding:0;">
+          <div class="pnl-big" style="padding:14px 12px 10px;border-bottom:1px solid rgba(0,245,255,.08);">
+            <div class="pnl-label">HOJE PnL</div>
+            <div class="pnl-val glow-cyan" id="todayPnl" style="font-size:28px;">—</div>
+            <div class="pnl-sub">USDT</div>
+          </div>
+         
+          <div style="padding:8px 12px;">
+            <div class="wr-bar-bg" style="height:4px;"><div class="wr-bar-fill" id="wrBar" style="width:0%"></div></div>
           </div>
         </div>
-
-        <!-- Posição Aberta -->
-        <div class="card">
-          <div class="card-title">
-            ▸ POSIÇÃO ABERTA
-            <span id="posCount" class="glow-cyan">0</span>
-          </div>
-          <div class="card-body p-0">
-            <div id="posContainer" style="padding:10px;">
-              <div class="pos-empty">[ SEM POSIÇÃO ABERTA ]</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Filtros -->
-        <div class="card">
-          <div class="card-title">▸ FILTROS DO BOT</div>
-          <div class="card-body">
-            <div class="filter-row"><div class="d-flex align-items-center gap-2"><div class="filter-dot neutral" id="fATR"></div><span class="filter-name">ATR ≥ 0.3%</span></div>    <span class="filter-val" id="fATRVal">—</span></div>
-            <div class="filter-row"><div class="d-flex align-items-center gap-2"><div class="filter-dot neutral" id="fVol"></div><span class="filter-name">VOLUME MÍN</span></div>     <span class="filter-val" id="fVolVal">—</span></div>
-            <div class="filter-row"><div class="d-flex align-items-center gap-2"><div class="filter-dot neutral" id="fRSI"></div><span class="filter-name">RSI &lt; 42</span></div>    <span class="filter-val" id="fRSIVal">—</span></div>
-            <div class="filter-row"><div class="d-flex align-items-center gap-2"><div class="filter-dot neutral" id="fMWeak"></div><span class="filter-name">MERCADO FRACO</span></div><span class="filter-val" id="fMWeakVal">—</span></div>
-            <div class="filter-row"><div class="d-flex align-items-center gap-2"><div class="filter-dot neutral" id="fMTrend"></div><span class="filter-name">MERCADO ALTA</span></div><span class="filter-val" id="fMTrendVal">—</span></div>
-          </div>
-        </div>
-
       </div>
 
-      <!-- COL CENTRAL -->
-      <div class="col-xl-6 col-lg-5 d-flex flex-column gap-2">
-
-        <!-- Market Intelligence Bar -->
-        <div class="market-bar">
-          <div class="market-item"><span class="market-icon">💲</span><span class="market-label">BUY PRESS</span><span class="market-value" id="orderbookPressure">--</span></div>
-          <div class="market-divider"></div>
-          <div class="market-item"><span class="market-icon">😨</span><span class="market-label">FEAR&amp;GREED</span><span class="market-value" id="fearGreed">--</span></div>
-          <div class="market-divider"></div>
-          <div class="market-item"><span class="market-icon">🐋</span><span class="market-label">WHALE</span><span class="market-value" id="whaleActivity">--</span></div>
-          <div class="market-divider"></div>
-          <div class="market-item"><span class="market-icon">📈</span><span class="market-label">TREND</span><span class="market-value" id="trendStatus">--</span></div>
-          <div class="market-divider"></div>
-          <div class="market-item"><span class="market-icon">📊</span><span class="market-label">VOLUME</span><span class="market-value" id="volumeRatio">--</span></div>
-          <div class="market-divider"></div>
-          <div class="market-item"><span class="market-icon">⚡</span><span class="market-label">MOMENTUM</span><span class="market-value" id="momentumStatus">--</span></div>
-        </div>
-
-        <!-- Chart -->
-        <div class="card chart-wrap flex-grow-1">
-          <div class="card-title">
-            ▸ ETHUSDT / 5M
-            <span id="bbBadge" style="font-size:9px;color:var(--text2);"></span>
-          </div>
-          <div id="tvChart"></div>
-        </div>
-
+      <div class="card draggable-card">
+        <div class="card-title drag-handle"><span>▸ POSIÇÃO ABERTA</span><span class="drag-icon" style="margin-left:4px;">⠿</span><span id="posCount" class="glow-cyan" style="background:rgba(0,245,255,.08);border:1px solid rgba(0,245,255,.2);padding:1px 7px;border-radius:2px;font-size:9px;">0</span></div>
+        <div class="card-body p-0"><div id="posContainer" style="padding:10px;"><div class="pos-empty">[ SEM POSIÇÃO ABERTA ]</div></div></div>
       </div>
 
-      <!-- COL DIREITA -->
-      <div class="col-xl-3 col-lg-3 d-flex flex-column gap-2">
-
-        <!-- Score de Reversão -->
-        <div class="card" id="signalCard">
-          <div class="card-title">▸ SCORE DE REVERSÃO</div>
-          <div class="card-body">
-            <div class="score-big">
-              <div class="score-num glow-cyan" id="scoreNum">—<span class="score-denom">/100</span></div>
-              <div class="score-label">MÍNIMO 60 PARA ENTRAR</div>
-              <span class="signal-badge signal-wait" id="signalBadge">AGUARDANDO</span>
-            </div>
-            <div class="mt-2">
-              <div class="d-flex justify-content-between mb-1" style="font-size:9px;color:var(--text2);font-family:var(--font-mono);">
-                <span>FORÇA DO SINAL</span><span id="signalStrength">0%</span>
-              </div>
-              <div class="strength-bar-bg"><div class="strength-bar-fill" id="signalStrengthBar" style="width:0%"></div></div>
-            </div>
-            <div id="scoreReasons" class="mt-2"></div>
-          </div>
+      <div class="card draggable-card" id="signalCard">
+        <div class="card-title drag-handle">
+          <span>▸ COMANDANTE</span>
+          <span style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+            <span id="signalBadge" class="signal-badge signal-wait" style="font-size:8px;">AGUARDANDO</span>
+            <span class="drag-icon">⠿</span>
+          </span>
         </div>
+        <div class="card-body" style="padding:16px 12px 10px;display:flex;flex-direction:column;align-items:center;">
+          <svg id="cmdEyeSvg" width="92" height="84" viewBox="0 0 104 96" style="overflow:visible;">
+            <g id="cmdFloatGroup" style="animation:cmdFloat 4.5s ease-in-out infinite;transform-origin:52px 58px;">
+              <g id="cmdOrbits" style="opacity:0.55;">
+                <g>
+                  <ellipse cx="52" cy="58" rx="38" ry="14" fill="none" stroke="var(--cmd-color, #666)" stroke-width="0.8" transform="rotate(0 52 58)" style="transition:stroke 0.3s;"></ellipse>
+                  <circle r="2.2" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;filter:drop-shadow(0 0 3px var(--cmd-color, #666));">
+                    <animateMotion dur="6s" repeatCount="indefinite" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
+                  </circle>
+                </g>
+                <g>
+                  <ellipse cx="52" cy="58" rx="38" ry="14" fill="none" stroke="var(--cmd-color, #666)" stroke-width="0.8" transform="rotate(60 52 58)" style="transition:stroke 0.3s;"></ellipse>
+                  <circle r="2.2" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;filter:drop-shadow(0 0 3px var(--cmd-color, #666));">
+                    <animateMotion dur="8s" repeatCount="indefinite" rotate="60" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
+                  </circle>
+                </g>
+                <g>
+                  <ellipse cx="52" cy="58" rx="38" ry="14" fill="none" stroke="var(--cmd-color, #666)" stroke-width="0.8" transform="rotate(120 52 58)" style="transition:stroke 0.3s;"></ellipse>
+                  <circle r="2.2" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;filter:drop-shadow(0 0 3px var(--cmd-color, #666));">
+                    <animateMotion dur="7s" repeatCount="indefinite" rotate="120" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
+                  </circle>
+                </g>
+              </g>
+              <polygon id="cmdTriangle" points="52,14 90,80 14,80" fill="none" stroke="var(--cmd-color, #666)" stroke-width="2.5" stroke-linejoin="round" style="transition:stroke 0.3s,filter 0.4s;filter:drop-shadow(0 0 var(--cmd-glow-blur, 6px) var(--cmd-color, #666));"></polygon>
+              <circle id="cmdConfGlow" cx="52" cy="58" r="20" fill="var(--cmd-color, #666)" opacity="0" style="transition:fill 0.3s,opacity 0.4s,r 0.4s;"></circle>
+              <circle id="cmdEyeGlow" cx="52" cy="58" r="17" fill="var(--cmd-color, #666)" opacity="0.18" style="transition:fill 0.3s,opacity 0.4s;animation:cmdGlow 2.8s ease-in-out infinite;"></circle>
+              <g id="cmdBlinkGroup" style="animation:cmdBlink 5.5s ease-in-out infinite;transform-origin:52px 58px;">
+                <ellipse cx="52" cy="58" rx="15" ry="9" fill="#0a0e14" stroke="var(--cmd-color, #666)" stroke-width="1.2" style="transition:stroke 0.3s;"></ellipse>
+                <circle id="cmdEyeIris" cx="52" cy="58" r="6" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;animation:cmdIrisPulse 2.8s ease-in-out infinite;"></circle>
+                <circle cx="52" cy="58" r="2.4" fill="#0a0e14"></circle>
+                <circle cx="49.5" cy="55.5" r="1.1" fill="rgba(255,255,255,0.55)" style="animation:cmdSparkle 2.8s ease-in-out infinite;"></circle>
+              </g>
+            </g>
+          </svg>
+          <div id="cmdEyePhrase" style="font-family:var(--font-mono);font-size:10px;color:var(--text2);text-align:center;letter-spacing:0.5px;min-height:14px;margin-bottom:4px;">😴 Aguardando oportunidade...</div>
 
-        <!-- Indicadores -->
-        <div class="card">
-          <div class="card-title">▸ INDICADORES TÉCNICOS</div>
-          <div class="card-body">
-            <!-- RSI -->
-            <div class="ind-row"><span class="ind-name">RSI (14)</span><span class="ind-val" id="rsiVal">—</span></div>
-            <div class="rsi-meter"><div class="rsi-needle" id="rsiNeedle" style="left:50%"></div></div>
-            <div class="d-flex justify-content-between mb-2" style="font-family:var(--font-mono);font-size:8px;color:var(--text3);">
-              <span>0</span><span style="color:var(--red)">38</span><span>50</span><span style="color:var(--green)">62</span><span>100</span>
+          <div class="score-big" style="padding:6px 0 10px;border-top:1px solid rgba(0,245,255,.08);border-bottom:1px solid rgba(0,245,255,.08);width:100%;text-align:center;margin-top:6px;">
+            <div class="score-num glow-cyan" id="scoreNum" style="font-size:56px;">—<span class="score-denom">/100</span></div>
+            <div class="score-label" id="scoreModeLabel">CONFIANÇA DO MODO ATIVO</div>
+          </div>
+          <!-- Mini scores dos 3 modos — só o ativo fica destacado -->
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:10px;margin-bottom:8px;width:100%;" id="modeScoresGrid">
+            <div id="miniPump" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
+              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">PUMP</div>
+              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniPumpVal">—</div>
             </div>
-            <!-- EMAs -->
-            <div class="ind-row"><span class="ind-name">EMA 20</span>  <span class="ind-val" id="ema20Val">—</span></div>
-            <div class="ind-row"><span class="ind-name">EMA 50</span>  <span class="ind-val" id="ema50Val">—</span></div>
-            <div class="ind-row"><span class="ind-name">EMA 200</span> <span class="ind-val" id="ema200Val">—</span></div>
-            <!-- ATR -->
-            <div class="ind-row">
-              <span class="ind-name">ATR (14)</span>
-              <div class="d-flex align-items-center gap-1">
-                <span class="ind-val" id="atrVal">—</span>
-                <span class="atr-badge atr-low" id="atrBadge">LOW</span>
-              </div>
+            <div id="miniRev" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
+              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">REVERSAL</div>
+              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniRevVal">—</div>
             </div>
-            <!-- MACD -->
-            <div style="margin:8px 0 3px;font-family:var(--font-mono);font-size:7px;color:var(--text3);letter-spacing:2px;">MACD (12,26,9)</div>
-            <div class="ind-row"><span class="ind-name">MACD</span>      <span class="ind-val" id="macdVal">—</span></div>
-            <div class="ind-row"><span class="ind-name">SIGNAL</span>    <span class="ind-val" id="macdSignalVal">—</span></div>
-            <div class="ind-row"><span class="ind-name">HISTOGRAM</span> <span class="ind-val" id="macdHistVal">—</span></div>
-            <!-- Bollinger -->
-            <div class="d-flex justify-content-between align-items-center mt-2 mb-1" style="font-family:var(--font-mono);">
-              <span style="font-size:7px;color:var(--text3);letter-spacing:2px;">BOLLINGER (20)</span>
-              <span class="ind-val" id="bbBandsVal" style="font-size:9px;color:var(--text2);">—</span>
-            </div>
-            <div class="bb-row">
-              <div class="bb-cell"><div class="bb-cell-label">UPPER</div><div class="bb-cell-val glow-red"   id="bbUpper">—</div></div>
-              <div class="bb-cell"><div class="bb-cell-label">MID</div>  <div class="bb-cell-val"            id="bbMid">—</div></div>
-              <div class="bb-cell"><div class="bb-cell-label">LOWER</div><div class="bb-cell-val glow-green" id="bbLower">—</div></div>
+            <div id="miniBo" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
+              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">BREAKOUT</div>
+              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniBoVal">—</div>
             </div>
           </div>
+          <div style="margin-top:4px;width:100%;">
+            <div class="d-flex justify-content-between mb-1" style="font-size:9px;color:var(--text2);font-family:var(--font-mono);"><span>FORÇA DO SINAL</span><span id="signalStrength">0%</span></div>
+            <div class="strength-bar-bg" style="height:5px;border-radius:3px;"><div class="strength-bar-fill" id="signalStrengthBar" style="width:0%"></div></div>
+          </div>
+          <div id="scoreReasons" class="mt-2" style="width:100%;"></div>
         </div>
-
       </div>
     </div>
-  </div>
-</div>
+
+    <!-- COL CENTRAL — ticker superior + gráfico -->
+    <div class="dcol-center">
+      <!-- Ticker bar acima do gráfico -->
+      <div class="market-bar d-flex align-items-center justify-content-between px-3"
+           style="flex-shrink:0;height:10vh;border-radius:3px;">
+        <div class="market-item"><span class="market-label">VAR</span><span class="market-value" id="tickerChange">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">ÍNDICE</span><span class="market-value" id="tickerIndex">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">MÁX</span><span class="market-value" id="tickerHigh">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">MÍN</span><span class="market-value" id="tickerLow">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">VOL</span><span class="market-value" id="tickerVol">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">TIME</span><span class="market-value" id="lastUpd">--</span></div>
+      </div>
+      <!-- Gráfico -->
+      <div class="card chart-wrap" style="flex:1;min-height:0;">
+        <div class="card-title">▸ ETHUSDT / 5M <span id="bbBadge" style="font-size:9px;color:var(--text2);"></span></div>
+        <div id="tvChart"></div>
+      </div>
+    </div>
+
+    <!-- COL DIREITA -->
+    <div class="dcol-right" id="colRight">
+      <div class="card draggable-card">
+        <div class="card-title drag-handle">▸ INDICADORES TÉCNICOS <span class="drag-icon">⠿</span></div>
+        <div class="card-body" style="padding:0;">
+          <div style="padding:8px 12px;border-bottom:1px solid rgba(0,245,255,.06);">
+            <div class="ind-row" style="margin-bottom:6px;"><span class="ind-name">RSI (14)</span><span class="ind-val" id="rsiVal">—</span></div>
+            <div class="rsi-meter" style="height:5px;"><div class="rsi-needle" id="rsiNeedle" style="left:50%"></div></div>
+            <div class="d-flex justify-content-between mt-1" style="font-family:var(--font-mono);font-size:8px;color:var(--text3);"><span>0</span><span style="color:var(--red)">38</span><span>50</span><span style="color:var(--green)">62</span><span>100</span></div>
+          </div>
+          <div style="padding:4px 12px 2px;font-family:var(--font-mono);font-size:7px;color:rgba(0,245,255,.4);letter-spacing:2px;">MÉDIAS MÓVEIS</div>
+          <div style="padding:0 12px 8px;border-bottom:1px solid rgba(0,245,255,.06);">
+            <div class="ind-row"><span class="ind-name">EMA 20</span><span class="ind-val" id="ema20Val">—</span></div>
+            <div class="ind-row"><span class="ind-name">EMA 50</span><span class="ind-val" id="ema50Val">—</span></div>
+            <div class="ind-row"><span class="ind-name">EMA 200</span><span class="ind-val" id="ema200Val">—</span></div>
+            <div class="ind-row"><span class="ind-name">ATR (14)</span><div class="d-flex align-items-center gap-1"><span class="ind-val" id="atrVal">—</span><span class="atr-badge atr-low" id="atrBadge">LOW</span></div></div>
+          </div>
+          <div style="padding:4px 12px 2px;font-family:var(--font-mono);font-size:7px;color:rgba(0,245,255,.4);letter-spacing:2px;">MACD (12,26,9)</div>
+          <div style="padding:0 12px 8px;border-bottom:1px solid rgba(0,245,255,.06);">
+            <div class="ind-row"><span class="ind-name">MACD</span><span class="ind-val" id="macdVal">—</span></div>
+            <div class="ind-row"><span class="ind-name">SIGNAL</span><span class="ind-val" id="macdSignalVal">—</span></div>
+            <div class="ind-row"><span class="ind-name">HISTOGRAM</span><span class="ind-val" id="macdHistVal">—</span></div>
+          </div>
+          <div style="padding:4px 12px 2px;font-family:var(--font-mono);font-size:7px;color:rgba(0,245,255,.4);letter-spacing:2px;">BOLLINGER (20)</div>
+          <div style="padding:0 12px 10px;">
+            <div class="bb-row" style="margin-top:4px;">
+              <div class="bb-cell"><div class="bb-cell-label">UPPER</div><div class="bb-cell-val glow-red" id="bbUpper">—</div></div>
+              <div class="bb-cell"><div class="bb-cell-label">MID</div><div class="bb-cell-val" id="bbMid">—</div></div>
+              <div class="bb-cell"><div class="bb-cell-label">LOWER</div><div class="bb-cell-val glow-green" id="bbLower">—</div></div>
+            </div>
+            <div style="margin-top:4px;font-family:var(--font-mono);font-size:8px;color:var(--text2);text-align:center;"><span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /dash-top -->
+
+  <!-- ── LINHA INFERIOR (altura fixa 140px) ── -->
+  <div class="dash-bot">
+
+    <!-- Comandante — alinhado com col esquerda -->
+    <div style="min-width:0;height: 20vh;">
+      <div class="cmd-strip h-100 d-flex flex-column" style="overflow:hidden;">
+        <div class="cmd-block cmd-block-mode flex-shrink-0">
+          <div class="cmd-label">▸ COMMANDER</div>
+          <div id="comandanteMode" class="cmd-mode-text">—</div>
+          <div id="comandanteDesc" class="cmd-desc">aguardando MTF...</div>
+        </div>
+        <div class="cmd-block cmd-block-ind flex-grow-1" style="overflow-y:auto;min-height:0;">
+          <div class="cmd-label">CONDIÇÕES</div>
+          <div class="cmd-ind-section">
+            <div class="cmd-ind-header">1H — MACRO</div>
+            <div class="cmd-ind-row"><span class="cmd-ind-key">EMA50 > EMA200</span><span id="cmdMacro" class="cmd-ind-val">—</span></div>
+            <div class="cmd-ind-row"><span class="cmd-ind-key">RSI</span><span id="cmdRsi" class="cmd-ind-val">—</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Intel bar — alinhada com col central (gráfico) -->
+    <div style="min-width:0;height: 20vh;">
+      <div class="intel-bar">
+        <div class="intel-item"><div class="intel-label">BUY PRESSURE.</div><div class="intel-val" id="orderbookPressure">--</div></div>
+        <div class="intel-divider"></div>
+        <div class="intel-item"><div class="intel-label">FEAR/GREED</div><div class="intel-val" id="fearGreed">--</div></div>
+        <div class="intel-divider"></div>
+        <div class="intel-item"><div class="intel-label">WHALE ACT.</div><div class="intel-val" id="whaleActivity">--</div></div>
+        <div class="intel-divider"></div>
+        <div class="intel-item"><div class="intel-label">TREND</div><div class="intel-val" id="trendStatus">--</div></div>
+        <div class="intel-divider"></div>
+        <div class="intel-item"><div class="intel-label">VOL RATIO</div><div class="intel-val" id="volumeRatio">--</div></div>
+        <div class="intel-divider"></div>
+        <div class="intel-item"><div class="intel-label">MOMENTUM</div><div class="intel-val" id="momentumStatus">--</div></div>
+      </div>
+    </div>
+
+    <!-- Terminal — alinhado com col direita -->
+    <div style="min-width:0;height: 20vh;">
+      <div class="cmd-terminal h-100 d-flex flex-column" style="overflow:hidden;">
+        <div class="cmd-terminal-header flex-shrink-0">
+          <div class="cmd-terminal-dot" style="background:var(--red);"></div>
+          <div class="cmd-terminal-dot" style="background:var(--yellow);"></div>
+          <div class="cmd-terminal-dot" style="background:var(--green);"></div>
+          <span class="cmd-terminal-title">BOT-V6-ETH ▸ bot.log</span>
+        </div>
+        <div id="terminalBody" class="cmd-terminal-body flex-grow-1" style="overflow-y:auto;height: 20vh;">
+          <div class="term-line"><span class="term-info">aguardando logs...</span><span class="term-cursor"></span></div>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /dash-bot -->
+
+</div><!-- /tab-dashboard -->
 
 <!-- ══ TAB 2 — HISTÓRICO ════════════════════════════════════════════════════ -->
 <div id="tab-history" class="tab-content">
@@ -665,6 +370,11 @@
         <button class="api-pw-toggle" id="btnToggleSecret"><i class="bi bi-eye" id="secretEyeIcon"></i></button>
       </div>
 
+      <div id="apiTotpRow" style="display:none;margin-bottom:14px;">
+        <label class="api-field-label">CÓDIGO 2FA (necessário para salvar/alterar as chaves)</label>
+        <input class="api-field-input" id="apiSaveTotp" type="text" placeholder="000000" maxlength="6" autocomplete="off" inputmode="numeric" style="text-align:center;letter-spacing:4px;">
+      </div>
+
       <div id="apiMsg"></div>
 
       <div class="api-btn-row">
@@ -705,11 +415,173 @@
 <!-- ══ TOAST AREA ════════════════════════════════════════════════════════════ -->
 <div id="toast-area"></div>
 
+<!-- ══════════════════════════════════════════════════════════════════════════
+     📱 MOBILE APP — visível apenas em <768px via mobile.css
+══════════════════════════════════════════════════════════════════════════ -->
+<div id="mobileApp" style="display:none;">
+
+  <!-- Header mobile -->
+  <div class="mb-header">
+    <div class="mb-logo"><span class="amtech">AMTECH</span><span class="bot">BOT</span></div>
+    <div class="mb-price-block">
+      <div class="mb-price" id="mb-price">—</div>
+      <div class="mb-change" id="mb-change">—</div>
+    </div>
+    <button class="mb-bot-btn off" id="mb-bot-btn">● OFF</button>
+  </div>
+
+  <!-- Scroll principal -->
+  <div class="mb-scroll">
+
+    <!-- PÁGINA: DASHBOARD -->
+    <div class="mb-page active" id="mb-page-dashboard">
+      <div class="mb-hero">
+        <div class="mb-hero-card">
+          <div class="mb-hero-label">SALDO</div>
+          <div class="mb-hero-val glow-cyan" id="mb-balance">—</div>
+        </div>
+        <div class="mb-hero-card">
+          <div class="mb-hero-label">HOJE</div>
+          <div class="mb-hero-val" id="mb-today">—</div>
+        </div>
+        <div class="mb-hero-card">
+          <div class="mb-hero-label">TOTAL</div>
+          <div class="mb-hero-val" id="mb-total">—</div>
+        </div>
+      </div>
+
+      <div class="mb-pos-card">
+        <div class="mb-pos-title">▸ POSIÇÃO ABERTA</div>
+        <div id="mb-pos-body"><div class="mb-pos-empty">[ SEM POSIÇÃO ABERTA ]</div></div>
+      </div>
+
+      <div class="mb-stats-grid">
+        <div class="mb-stat-card"><div class="mb-stat-label">WIN RATE</div><div class="mb-stat-val glow-cyan" id="mb-wr">—</div></div>
+        <div class="mb-stat-card"><div class="mb-stat-label">RSI</div><div class="mb-stat-val" id="mb-rsi">—</div></div>
+        <div class="mb-stat-card"><div class="mb-stat-label">ATR</div><div class="mb-stat-val" id="mb-atr">—</div></div>
+        <div class="mb-stat-card"><div class="mb-stat-label">MODO</div><div class="mb-stat-val glow-cyan" id="mb-cmd-mode">—</div></div>
+      </div>
+
+      <div class="mb-cmd-strip">
+        <div style="font-family:var(--font-mono);font-size:7px;color:var(--cyan);letter-spacing:2px;">▸ COMANDANTE</div>
+        <div class="mb-cmd-mode" id="mb-cmd-mode-big">—</div>
+        <div class="mb-cmd-desc" id="mb-cmd-desc">Aguardando dados...</div>
+      </div>
+    </div>
+
+    <!-- PÁGINA: HISTÓRICO -->
+    <div class="mb-page" id="mb-page-history">
+      <div class="mb-pos-card">
+        <div class="mb-pos-title">▸ HISTÓRICO DE TRADES</div>
+        <div style="overflow-x:auto;">
+          <table class="hist-table" style="font-size:9px;width:100%;">
+            <thead><tr><th>HORA</th><th>PREÇO</th><th>PNL%</th><th>PNL$</th><th>MOTIVO</th></tr></thead>
+            <tbody id="mb-hist-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- PÁGINA: TERMINAL -->
+    <div class="mb-page" id="mb-page-terminal">
+      <div class="mb-terminal">
+        <div class="mb-term-header">
+          <div class="mb-term-dot"></div>
+          <span class="mb-term-label">BOT-V6-ETH · LOG</span>
+        </div>
+        <div class="mb-term-body" id="mb-term-body"></div>
+      </div>
+    </div>
+
+    <!-- PÁGINA: CONFIG + API -->
+    <div class="mb-page" id="mb-page-config">
+      <!-- Config sliders -->
+      <div class="mb-config-card">
+        <div class="mb-config-title">▸ CONFIGURAÇÕES DO BOT</div>
+        <div style="font-family:var(--font-mono);font-size:9px;color:var(--text2);text-align:center;margin-bottom:14px;">
+          SALDO: <span class="glow-cyan" id="mb-cfg-balance">—</span> &nbsp;|&nbsp; CAPITAL: <span class="glow-cyan" id="mb-cfg-cap">—</span>
+        </div>
+        <div class="mb-cfg-row">
+          <div class="mb-cfg-label-row"><span class="mb-cfg-name">STOP LOSS</span><span class="mb-cfg-val glow-red" id="mb-v_stop">1.5%</span></div>
+          <input type="range" class="cfg-slider slider-red" id="mb-s_stop" min="0.1" max="10" step="0.1" value="1.5">
+        </div>
+        <div class="mb-cfg-row">
+          <div class="mb-cfg-label-row"><span class="mb-cfg-name">TRAILING (ATIV.)</span><span class="mb-cfg-val glow-green" id="mb-v_trail_min">1.5%</span></div>
+          <input type="range" class="cfg-slider slider-green" id="mb-s_trail_min" min="0.1" max="10" step="0.1" value="1.5">
+        </div>
+        <div class="mb-cfg-row">
+          <div class="mb-cfg-label-row"><span class="mb-cfg-name">TRAIL OFFSET</span><span class="mb-cfg-val glow-cyan" id="mb-v_trail_off">0.8%</span></div>
+          <input type="range" class="cfg-slider slider-cyan" id="mb-s_trail_off" min="0.1" max="10" step="0.1" value="0.8">
+        </div>
+        <div class="mb-cfg-row">
+          <div class="mb-cfg-label-row"><span class="mb-cfg-name">TP PARCIAL (GATILHO)</span><span class="mb-cfg-val glow-yellow" id="mb-v_tp_pct">2.5%</span></div>
+          <input type="range" class="cfg-slider slider-yellow" id="mb-s_tp_pct" min="0.1" max="20" step="0.1" value="2.5">
+        </div>
+        <div class="mb-cfg-row">
+          <div class="mb-cfg-label-row"><span class="mb-cfg-name">TP PARCIAL (QTY)</span><span class="mb-cfg-val glow-yellow" id="mb-v_tp_qty">50%</span></div>
+          <input type="range" class="cfg-slider slider-yellow" id="mb-s_tp_qty" min="1" max="100" step="1" value="50">
+        </div>
+        <div class="mb-cfg-row">
+          <div class="mb-cfg-label-row"><span class="mb-cfg-name">CAPITAL / TRADE</span><span class="mb-cfg-val glow-cyan" id="mb-v_risk">95%</span></div>
+          <input type="range" class="cfg-slider slider-cyan" id="mb-s_risk" min="1" max="100" step="1" value="95">
+        </div>
+        <button class="mb-save-btn" id="mb-btnSaveConfig">[ SALVAR NO BOT ]</button>
+      </div>
+
+      <!-- API Settings -->
+      <div class="mb-config-card">
+        <div class="mb-config-title">▸ API SETTINGS</div>
+        <div style="font-family:var(--font-mono);font-size:9px;color:var(--yellow,#ffab00);margin-bottom:14px;line-height:1.6;">
+          ⚠ Chaves salvas criptografadas. Use apenas permissão de leitura e negociação — <strong>SEM SAQUE</strong>.
+        </div>
+        <label class="api-field-label">EXCHANGE</label>
+        <select id="mb-cfg_exchange" class="api-field-input" style="cursor:pointer;margin-bottom:14px;">
+          <option value="coinex">CoinEx</option>
+        </select>
+        <label class="api-field-label">API KEY</label>
+        <input class="api-field-input" id="mb-apiKey" type="text" placeholder="Cole sua API Key" autocomplete="off" style="margin-bottom:10px;">
+        <label class="api-field-label">API SECRET</label>
+        <div class="api-pw-wrap" style="margin-bottom:10px;">
+          <input class="api-field-input" id="mb-apiSecret" type="password" placeholder="Cole seu API Secret" autocomplete="off">
+          <button class="api-pw-toggle" id="mb-btnToggleSecret"><i class="bi bi-eye" id="mb-secretEyeIcon"></i></button>
+        </div>
+        <div id="mb-apiTotpRow" style="display:none;margin-bottom:10px;">
+          <label class="api-field-label">CÓDIGO 2FA (necessário para salvar)</label>
+          <input class="api-field-input" id="mb-apiSaveTotp" type="text" placeholder="000000" maxlength="6" autocomplete="off" inputmode="numeric" style="text-align:center;letter-spacing:4px;">
+        </div>
+        <div id="mb-apiMsg" style="font-family:var(--font-mono);font-size:9px;margin-bottom:10px;min-height:16px;"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="mb-btnSalvarApi" class="api-btn api-btn-save" style="flex:1;">💾 SALVAR</button>
+          <button id="mb-btnTestarApi" class="api-btn api-btn-test" style="flex:1;">🔌 TESTAR</button>
+          <button id="mb-btnAtivar2fa" class="api-btn api-btn-2fa" style="flex:1;">🔐 2FA</button>
+        </div>
+      </div>
+
+      <button class="mb-logout-btn" id="mb-logoutBtn">⏻ SAIR DA CONTA</button>
+    </div>
+
+  </div><!-- /mb-scroll -->
+
+  <!-- Bottom navigation -->
+  <nav class="mb-bottom-nav">
+    <button class="mb-nav-btn active" data-page="dashboard"><i class="bi bi-speedometer2"></i><span>DASH</span></button>
+    <button class="mb-nav-btn" data-page="history"><i class="bi bi-clock-history"></i><span>HISTÓRICO</span></button>
+    <button class="mb-nav-btn" data-page="terminal"><i class="bi bi-terminal"></i><span>TERMINAL</span></button>
+    <button class="mb-nav-btn" data-page="config"><i class="bi bi-gear"></i><span>CONFIG</span></button>
+  </nav>
+
+</div><!-- /mobileApp -->
+
 <!-- ══ SCRIPTS ════════════════════════════════════════════════════════════════ -->
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/davidshimjs/qrcodejs/qrcode.min.js"></script>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <script src="{{ url_for('static', filename='js/chart.umd.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+
+<!-- JS mobile inline — navegação entre abas e espelhamento de dados -->
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
+<script src="{{ url_for('static', filename='js/dashboard-ui.js') }}"></script>
+<script src="{{ url_for('static', filename='js/mobile.js') }}"></script>
 </body>
 </html>

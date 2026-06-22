@@ -18,5 +18,7 @@ logs/
 *.log
 
 # Sistema
-.DS_Store
+
 Thumbs.db
+# Backups - NÃO versionar
+backups/

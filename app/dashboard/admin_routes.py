@@ -186,14 +186,16 @@ def admin_panel():
     create_form = CreateUserForm()
     csrf_form   = CsrfForm()
 
+    me = db.session.execute(db.select(User).filter_by(username=current_user.username)).scalar_one_or_none()
+
     return render_template(
         "admin.html",
         users        = users,
         create_form  = create_form,
         csrf_form    = csrf_form,
         current_user = current_user,
-        bot_running  = _bot_running(),
-        bot_pid      = _bot_pid(),
+        bot_running  = bool(me and me.bot_enabled),  # estado real via banco (bot_watcher.py gerencia o processo)
+        bot_pid      = None,                          # PID pertence ao bot_watcher.py
         sys_stats    = _system_stats(),
         db_size_kb   = _db_size_kb(),
         log_lines    = _last_log_lines(60),
@@ -321,97 +323,87 @@ def reset_2fa(user_id: int):
 @admin_bp.route("/bot/start", methods=["POST"])
 @admin_required
 def bot_start():
-    """Inicia o bot somente se houver credenciais configuradas no banco."""
-    global _bot_process
+    """
+    Habilita o bot do usuário logado via bot_enabled=1 no banco.
+
+    NOTA IMPORTANTE: o processo do bot é gerenciado exclusivamente pelo
+    bot_watcher.py (que faz polling de bot_enabled e sobe/derruba processos
+    com --user correto, retry e backoff). Este endpoint NÃO deve chamar
+    subprocess.Popen direto em bot_v6.py — esse arquivo exige --user
+    (argparse required=True) e chamá-lo sem isso crasha o processo
+    imediatamente, além de arriscar duplicar processos rodando em paralelo
+    ao gerenciado pelo watcher.
+    """
     form = CsrfForm()
     if not form.validate_on_submit():
         return jsonify({"ok": False, "error": "CSRF inválido"}), 400
 
-    if _bot_running():
-        return jsonify({"ok": False, "error": "Bot já está rodando.", "pid": _bot_pid()})
-
-    # --- VALIDAÇÃO DE SEGURANÇA E CREDENCIAIS ---
     db = _get_db()
     User = _get_user_model()
     user = db.session.execute(db.select(User).filter_by(username=current_user.username)).scalar_one_or_none()
-    
+
     if not user or not user.api_key or not user.secret_key:
         log.warning("[admin] tentativa de start sem credenciais: %s", current_user.username)
         return jsonify({
-            "ok": False, 
+            "ok": False,
             "error": "⚠️ Chaves de API não configuradas. Acesse a aba de Configurações para cadastrar suas chaves antes de iniciar."
         }), 400
-    # -------------------------------------------
 
-    if not _BOT_FILE.exists():
-        return jsonify({"ok": False, "error": f"Arquivo não encontrado: {_BOT_FILE}"})
+    if user.bot_enabled:
+        return jsonify({"ok": False, "error": "Bot já está habilitado para este usuário."})
 
-    try:
-        env = os.environ.copy()
-        env["PYTHONPATH"] = str(_ROOT)
-        with _bot_lock:
-            _bot_process = subprocess.Popen(
-                [_python_exec(), str(_BOT_FILE)],
-                cwd=str(_ROOT),
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        pid = _bot_process.pid
-        log.info("[admin] bot INICIADO | pid=%d por %s", pid, current_user.username)
-        return jsonify({"ok": True, "pid": pid, "message": f"Bot iniciado (PID {pid})"})
-    except Exception as e:
-        log.error("[admin] falha ao iniciar bot: %s", e)
-        return jsonify({"ok": False, "error": str(e)}), 500
+    user.bot_enabled = True
+    db.session.commit()
+    log.info("[admin] bot_enabled=1 | user=%s por %s", user.username, current_user.username)
+    return jsonify({
+        "ok": True,
+        "message": f"Bot habilitado para '{user.username}'. O watcher iniciará o processo em até 30s."
+    })
 
 
 @admin_bp.route("/bot/stop", methods=["POST"])
 @admin_required
 def bot_stop():
     """
-    Equivalente ao stop.py — encerra o bot de forma segura.
-    Tenta SIGTERM primeiro; se não responder em 5s, usa SIGKILL.
+    Desabilita o bot do usuário logado via bot_enabled=0 no banco.
+    O bot_watcher.py detecta a mudança e encerra o processo com SIGTERM/SIGKILL.
     """
-    global _bot_process
     form = CsrfForm()
     if not form.validate_on_submit():
         return jsonify({"ok": False, "error": "CSRF inválido"}), 400
 
-    if not _bot_running():
-        return jsonify({"ok": False, "error": "Bot não está rodando."})
+    db = _get_db()
+    User = _get_user_model()
+    user = db.session.execute(db.select(User).filter_by(username=current_user.username)).scalar_one_or_none()
 
-    try:
-        with _bot_lock:
-            pid = _bot_process.pid
-            _bot_process.terminate()          # SIGTERM — encerramento limpo
-            try:
-                _bot_process.wait(timeout=5)  # aguarda até 5s
-            except subprocess.TimeoutExpired:
-                _bot_process.kill()           # SIGKILL se não responder
-                _bot_process.wait()
-            _bot_process = None
+    if not user or not user.bot_enabled:
+        return jsonify({"ok": False, "error": "Bot não está habilitado para este usuário."})
 
-        log.info("[admin] bot PARADO | pid=%d por %s", pid, current_user.username)
-        return jsonify({"ok": True, "message": f"Bot encerrado (PID {pid})"})
-    except Exception as e:
-        log.error("[admin] falha ao parar bot: %s", e)
-        return jsonify({"ok": False, "error": str(e)}), 500
+    user.bot_enabled = False
+    db.session.commit()
+    log.info("[admin] bot_enabled=0 | user=%s por %s", user.username, current_user.username)
+    return jsonify({
+        "ok": True,
+        "message": f"Bot desabilitado para '{user.username}'. O watcher encerrará o processo em até 30s."
+    })
 
 
 @admin_bp.route("/bot/status", methods=["GET"])
 @admin_required
 def bot_status():
-    """Polling endpoint — retorna estado atual do bot e stats do sistema."""
-    running = _bot_running()
-    stats   = _system_stats()
+    """Polling endpoint — retorna estado do bot do usuário logado e stats do sistema."""
+    db = _get_db()
+    User = _get_user_model()
+    user = db.session.execute(db.select(User).filter_by(username=current_user.username)).scalar_one_or_none()
+    stats = _system_stats()
     return jsonify({
-        "running":   running,
-        "pid":       _bot_pid() if running else None,
-        "cpu_pct":   stats["cpu_pct"],
-        "ram_pct":   stats["ram_pct"],
-        "disk_pct":  stats["disk_pct"],
+        "running":    bool(user and user.bot_enabled),
+        "pid":        None,  # PID pertence ao processo do bot_watcher.py, não ao Flask
+        "cpu_pct":    stats["cpu_pct"],
+        "ram_pct":    stats["ram_pct"],
+        "disk_pct":   stats["disk_pct"],
         "db_size_kb": _db_size_kb(),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp":  datetime.now(timezone.utc).isoformat(),
     })
 
 
@@ -500,24 +492,45 @@ def run_backup():
 
 
 def _python_backup() -> Response:
-    """Backup Python puro quando nenhum script externo existe."""
+    """
+    Backup Python puro quando nenhum script externo existe.
+
+    SEGURANÇA: .env, .secret_key e qualquer arquivo *.fernet_key/*_key
+    NUNCA são incluídos aqui. Eles contêm FERNET_KEY, ENCRYPTION_KEY e a
+    Flask secret key — copiá-los em texto puro para backups/ duplicaria
+    a chave mestra do sistema fora do cofre original, sem nenhuma
+    proteção extra. Se um dia esse backup for compactado, enviado para
+    nuvem, ou acidentalmente versionado, isso seria um vazamento total
+    de todas as credenciais cifradas no banco.
+
+    Esses arquivos devem ser salvos manualmente, em local separado e
+    cifrado (gerenciador de senhas, cofre, etc.) — não junto do backup
+    de rotina dos dados da aplicação.
+    """
     import shutil
     ts    = datetime.now().strftime("%Y%m%d_%H%M%S")
     dest  = _ROOT / "backups" / f"backup_{ts}"
     lines = []
+    SECRET_FILES_EXCLUDED = (".env", ".secret_key")
     try:
         for folder in ("app", "static", "database"):
             src = _ROOT / folder
             if src.exists():
                 shutil.copytree(str(src), str(dest / folder))
                 lines.append(f"✅ {folder}/ copiado")
-        for fname in (".env", "run.py", "requirements_dashboard.txt", ".secret_key"):
+        for fname in ("run.py", "requirements_dashboard.txt"):
             src = _ROOT / fname
             if src.exists():
                 dest.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(str(src), str(dest / fname))
                 lines.append(f"✅ {fname} copiado")
-        log.info("[admin] backup Python criado em %s por %s", dest, current_user.username)
+        lines.append(
+            "⚠️ .env e .secret_key NÃO foram incluídos (contêm chaves de "
+            "criptografia) — faça backup manual desses arquivos separadamente, "
+            "em local seguro."
+        )
+        log.info("[admin] backup Python criado em %s por %s (segredos excluídos: %s)",
+                  dest, current_user.username, ", ".join(SECRET_FILES_EXCLUDED))
         return jsonify({"ok": True, "output": "\n".join(lines),
                         "dest": str(dest)})
     except Exception as e:

@@ -1,2 +1,6 @@
 python app\dashboard\dashboard_server.py
 Menaomarley2026@
+
+python bot_watcher.py
+
+venv\Scripts\activate
