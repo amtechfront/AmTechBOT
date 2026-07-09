@@ -14,44 +14,58 @@
 </head>
 <body>
 
-<!-- ══ HEADER ══════════════════════════════════════════════════════════════ -->
+<!-- ══ HEADER + NAV UNIFICADO ═══════════════════════════════════════════════ -->
 <div class="header">
-  <div class="d-flex align-items-center gap-3">
+  <!-- esquerda: logo + badge + conn -->
+  <div class="header-left">
     <div class="logo"><span class="amtech">AmTech</span><span class="bot">BOT</span><span class="eth-logo">ETH</span></div>
     <span id="modeBadge" class="demo-badge">DEMO</span>
     <div class="d-flex align-items-center gap-2">
       <div class="conn-dot off" id="connDot"></div>
       <span style="font-size:10px;color:var(--text2);letter-spacing:1px;" id="connStatus"></span>
-</div>
-    <button id="btn-bot-toggle" class="off">🟢 INICIAR BOT</button>
+    </div>
+    <button id="btn-bot-toggle" class="header-chip off">🟢 INICIAR BOT</button>
   </div>
 
-  <div class="d-flex align-items-center gap-3">
+  <!-- centro: segmented nav -->
+  <nav class="seg-nav" role="tablist">
+    <button class="seg-btn active" data-tab="tab-dashboard" role="tab" aria-selected="true">
+      <i class="bi bi-graph-up-arrow"></i> DASHBOARD
+    </button>
+    <button class="seg-btn" data-tab="tab-history" role="tab">
+      <i class="bi bi-clock-history"></i> HISTÓRICO
+    </button>
+    <button class="seg-btn" data-tab="tab-config" role="tab">
+      <i class="bi bi-sliders"></i> CONFIG
+    </button>
+    <button class="seg-btn" data-tab="tab-api" role="tab">
+      <i class="bi bi-key"></i> API SETTINGS
+    </button>
+    <button class="seg-btn" data-tab="tab-support" role="tab">
+      <i class="bi bi-life-preserver"></i> SUPORTE
+    </button>
+  </nav>
+
+  <!-- direita: preço + stats + ações -->
+  <div class="header-right">
     <img src="{{ url_for('static', filename='img/ethereum.png') }}" style="width:18px;height:18px;object-fit:contain;" alt="ETH" onerror="this.style.display='none'">
     <span class="header-price" id="hPrice">—</span>
     <span class="header-change pos" id="hChange">—</span>
-  </div>
-
-  <div class="d-flex align-items-center gap-3">
-    <div><div class="hstat-label">HOJE</div>  <div class="hstat-val" id="hToday">—</div></div>
-    <div><div class="hstat-label">MÊS</div>   <div class="hstat-val" id="hMonth">—</div></div>
-    <div><div class="hstat-label">TOTAL</div> <div class="hstat-val" id="hTotal">—</div></div>
-    <div><div class="hstat-label">SALDO</div> <div class="hstat-val" id="hBalance">—</div></div>
+    <div style="width:1px;height:24px;background:var(--border);margin:0 4px;"></div>
     {% if current_user.is_admin %}
-    <a href="/admin/" class="btn-admin-link"><i class="bi bi-shield-fill"></i> ADMIN</a>
+    <a href="/admin/" class="header-chip btn-admin-link"><i class="bi bi-shield-fill"></i> ADMIN</a>
     {% endif %}
-    <i class="bi bi-person-circle"></i>
-    {{ current_user.username }}
-    <button id="logoutBtn">⏻ SAIR</button>
+    <div class="header-chip header-username-chip">
+      <i class="bi bi-person-circle"></i>
+      <span id="headerUsername">{{ current_user.username }}</span>
+    </div>
+    <button id="logoutBtn" class="header-chip">⏻ SAIR</button>
   </div>
 </div>
 
-<div class="tabs-nav" id="tabsNav">
-  <button class="tab-btn active" data-tab="tab-dashboard">// DASHBOARD </button>
-  <button class="tab-btn" data-tab="tab-history">// HISTÓRICO </button>
-  <button class="tab-btn" data-tab="tab-config">// CONFIG</button>
-  <button class="tab-btn" data-tab="tab-api">// API Settings</button>
-</div>
+<!-- wrapper de glitch — envolve todo o conteúdo das tabs -->
+<div class="tab-content-wrap" id="tabContentWrap">
+  <div class="glitch-scanline" id="glitchScanline"></div>
 
 <!-- ══ TAB 1 — DASHBOARD ════════════════════════════════════════════════════ -->
 <div id="tab-dashboard" class="tab-content active-content">
@@ -59,128 +73,18 @@
   <!-- ── LINHA SUPERIOR (flex:1 — cresce para preencher) ── -->
   <div class="dash-top">
 
-    <!-- COL ESQUERDA -->
-    <div class="dcol-left" id="colLeft">
-      <div class="card draggable-card">
-        <div class="card-title drag-handle"><span>▸ ESTATÍSTICAS</span><span style="font-size:8px;color:var(--text3);letter-spacing:1px;margin-left:auto;">SESSION</span><span class="drag-icon" style="margin-left:8px;">⠿</span></div>
-        <div class="card-body" style="padding:0;">
-          <div class="pnl-big" style="padding:14px 12px 10px;border-bottom:1px solid rgba(0,245,255,.08);">
-            <div class="pnl-label">HOJE PnL</div>
-            <div class="pnl-val glow-cyan" id="todayPnl" style="font-size:28px;">—</div>
-            <div class="pnl-sub">USDT</div>
-          </div>
-         
-          <div style="padding:8px 12px;">
-            <div class="wr-bar-bg" style="height:4px;"><div class="wr-bar-fill" id="wrBar" style="width:0%"></div></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card draggable-card">
-        <div class="card-title drag-handle"><span>▸ POSIÇÃO ABERTA</span><span class="drag-icon" style="margin-left:4px;">⠿</span><span id="posCount" class="glow-cyan" style="background:rgba(0,245,255,.08);border:1px solid rgba(0,245,255,.2);padding:1px 7px;border-radius:2px;font-size:9px;">0</span></div>
-        <div class="card-body p-0"><div id="posContainer" style="padding:10px;"><div class="pos-empty">[ SEM POSIÇÃO ABERTA ]</div></div></div>
-      </div>
-
-      <div class="card draggable-card" id="signalCard">
-        <div class="card-title drag-handle">
-          <span>▸ COMANDANTE</span>
-          <span style="display:flex;align-items:center;gap:8px;margin-left:auto;">
-            <span id="signalBadge" class="signal-badge signal-wait" style="font-size:8px;">AGUARDANDO</span>
-            <span class="drag-icon">⠿</span>
-          </span>
-        </div>
-        <div class="card-body" style="padding:16px 12px 10px;display:flex;flex-direction:column;align-items:center;">
-          <svg id="cmdEyeSvg" width="92" height="84" viewBox="0 0 104 96" style="overflow:visible;">
-            <g id="cmdFloatGroup" style="animation:cmdFloat 4.5s ease-in-out infinite;transform-origin:52px 58px;">
-              <g id="cmdOrbits" style="opacity:0.55;">
-                <g>
-                  <ellipse cx="52" cy="58" rx="38" ry="14" fill="none" stroke="var(--cmd-color, #666)" stroke-width="0.8" transform="rotate(0 52 58)" style="transition:stroke 0.3s;"></ellipse>
-                  <circle r="2.2" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;filter:drop-shadow(0 0 3px var(--cmd-color, #666));">
-                    <animateMotion dur="6s" repeatCount="indefinite" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
-                  </circle>
-                </g>
-                <g>
-                  <ellipse cx="52" cy="58" rx="38" ry="14" fill="none" stroke="var(--cmd-color, #666)" stroke-width="0.8" transform="rotate(60 52 58)" style="transition:stroke 0.3s;"></ellipse>
-                  <circle r="2.2" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;filter:drop-shadow(0 0 3px var(--cmd-color, #666));">
-                    <animateMotion dur="8s" repeatCount="indefinite" rotate="60" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
-                  </circle>
-                </g>
-                <g>
-                  <ellipse cx="52" cy="58" rx="38" ry="14" fill="none" stroke="var(--cmd-color, #666)" stroke-width="0.8" transform="rotate(120 52 58)" style="transition:stroke 0.3s;"></ellipse>
-                  <circle r="2.2" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;filter:drop-shadow(0 0 3px var(--cmd-color, #666));">
-                    <animateMotion dur="7s" repeatCount="indefinite" rotate="120" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
-                  </circle>
-                </g>
-              </g>
-              <polygon id="cmdTriangle" points="52,14 90,80 14,80" fill="none" stroke="var(--cmd-color, #666)" stroke-width="2.5" stroke-linejoin="round" style="transition:stroke 0.3s,filter 0.4s;filter:drop-shadow(0 0 var(--cmd-glow-blur, 6px) var(--cmd-color, #666));"></polygon>
-              <circle id="cmdConfGlow" cx="52" cy="58" r="20" fill="var(--cmd-color, #666)" opacity="0" style="transition:fill 0.3s,opacity 0.4s,r 0.4s;"></circle>
-              <circle id="cmdEyeGlow" cx="52" cy="58" r="17" fill="var(--cmd-color, #666)" opacity="0.18" style="transition:fill 0.3s,opacity 0.4s;animation:cmdGlow 2.8s ease-in-out infinite;"></circle>
-              <g id="cmdBlinkGroup" style="animation:cmdBlink 5.5s ease-in-out infinite;transform-origin:52px 58px;">
-                <ellipse cx="52" cy="58" rx="15" ry="9" fill="#0a0e14" stroke="var(--cmd-color, #666)" stroke-width="1.2" style="transition:stroke 0.3s;"></ellipse>
-                <circle id="cmdEyeIris" cx="52" cy="58" r="6" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;animation:cmdIrisPulse 2.8s ease-in-out infinite;"></circle>
-                <circle cx="52" cy="58" r="2.4" fill="#0a0e14"></circle>
-                <circle cx="49.5" cy="55.5" r="1.1" fill="rgba(255,255,255,0.55)" style="animation:cmdSparkle 2.8s ease-in-out infinite;"></circle>
-              </g>
-            </g>
-          </svg>
-          <div id="cmdEyePhrase" style="font-family:var(--font-mono);font-size:10px;color:var(--text2);text-align:center;letter-spacing:0.5px;min-height:14px;margin-bottom:4px;">😴 Aguardando oportunidade...</div>
-
-          <div class="score-big" style="padding:6px 0 10px;border-top:1px solid rgba(0,245,255,.08);border-bottom:1px solid rgba(0,245,255,.08);width:100%;text-align:center;margin-top:6px;">
-            <div class="score-num glow-cyan" id="scoreNum" style="font-size:56px;">—<span class="score-denom">/100</span></div>
-            <div class="score-label" id="scoreModeLabel">CONFIANÇA DO MODO ATIVO</div>
-          </div>
-          <!-- Mini scores dos 3 modos — só o ativo fica destacado -->
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:10px;margin-bottom:8px;width:100%;" id="modeScoresGrid">
-            <div id="miniPump" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
-              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">PUMP</div>
-              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniPumpVal">—</div>
-            </div>
-            <div id="miniRev" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
-              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">REVERSAL</div>
-              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniRevVal">—</div>
-            </div>
-            <div id="miniBo" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
-              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">BREAKOUT</div>
-              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniBoVal">—</div>
-            </div>
-          </div>
-          <div style="margin-top:4px;width:100%;">
-            <div class="d-flex justify-content-between mb-1" style="font-size:9px;color:var(--text2);font-family:var(--font-mono);"><span>FORÇA DO SINAL</span><span id="signalStrength">0%</span></div>
-            <div class="strength-bar-bg" style="height:5px;border-radius:3px;"><div class="strength-bar-fill" id="signalStrengthBar" style="width:0%"></div></div>
-          </div>
-          <div id="scoreReasons" class="mt-2" style="width:100%;"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- COL CENTRAL — ticker superior + gráfico -->
-    <div class="dcol-center">
-      <!-- Ticker bar acima do gráfico -->
-      <div class="market-bar d-flex align-items-center justify-content-between px-3"
-           style="flex-shrink:0;height:10vh;border-radius:3px;">
-        <div class="market-item"><span class="market-label">VAR</span><span class="market-value" id="tickerChange">--</span></div>
-        <div class="market-divider"></div>
-        <div class="market-item"><span class="market-label">ÍNDICE</span><span class="market-value" id="tickerIndex">--</span></div>
-        <div class="market-divider"></div>
-        <div class="market-item"><span class="market-label">MÁX</span><span class="market-value" id="tickerHigh">--</span></div>
-        <div class="market-divider"></div>
-        <div class="market-item"><span class="market-label">MÍN</span><span class="market-value" id="tickerLow">--</span></div>
-        <div class="market-divider"></div>
-        <div class="market-item"><span class="market-label">VOL</span><span class="market-value" id="tickerVol">--</span></div>
-        <div class="market-divider"></div>
-        <div class="market-item"><span class="market-label">TIME</span><span class="market-value" id="lastUpd">--</span></div>
-      </div>
-      <!-- Gráfico -->
-      <div class="card chart-wrap" style="flex:1;min-height:0;">
-        <div class="card-title">▸ ETHUSDT / 5M <span id="bbBadge" style="font-size:9px;color:var(--text2);"></span></div>
-        <div id="tvChart"></div>
-      </div>
-    </div>
-
     <!-- COL DIREITA -->
-    <div class="dcol-right" id="colRight">
-      <div class="card draggable-card">
-        <div class="card-title drag-handle">▸ INDICADORES TÉCNICOS <span class="drag-icon">⠿</span></div>
+    <div class="dcol-left" id="colLeft">
+      <div class="card draggable-card card--terminal">
+        <div class="card-title drag-handle">
+          <span style="display:flex;align-items:center;gap:6px;">
+            <span class="card-header-dot" style="background:#ff5f56;"></span>
+            <span class="card-header-dot" style="background:#ffbd2e;"></span>
+            <span class="card-header-dot" style="background:#27c93f;"></span>
+            ▸ INDICADORES TÉCNICOS
+          </span>
+          <span class="drag-icon">⠿</span>
+        </div>
         <div class="card-body" style="padding:0;">
           <div style="padding:8px 12px;border-bottom:1px solid rgba(0,245,255,.06);">
             <div class="ind-row" style="margin-bottom:6px;"><span class="ind-name">RSI (14)</span><span class="ind-val" id="rsiVal">—</span></div>
@@ -213,44 +117,284 @@
       </div>
     </div>
 
+    <!-- COL CENTRAL — ticker superior + gráfico -->
+    <div class="dcol-center">
+      <!-- Ticker bar acima do gráfico -->
+      <div class="market-bar d-flex align-items-center justify-content-between px-3"
+           style="flex-shrink:0;height:10vh;border-radius:3px;">
+        <div class="market-item"><span class="market-label">VAR</span><span class="market-value" id="tickerChange">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">ÍNDICE</span><span class="market-value" id="tickerIndex">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">MÁX</span><span class="market-value" id="tickerHigh">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">MÍN</span><span class="market-value" id="tickerLow">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">VOL</span><span class="market-value" id="tickerVol">--</span></div>
+        <div class="market-divider"></div>
+        <div class="market-item"><span class="market-label">TIME</span><span class="market-value" id="lastUpd">--</span></div>
+      </div>
+      <!-- Gráfico -->
+      <div class="card chart-wrap" style="flex:1;min-height:0;">
+        <div class="card-title">▸ ETHUSDT / 5M <span id="bbBadge" style="font-size:9px;color:var(--text2);"></span></div>
+        <div id="tvChart"></div>
+      </div>
+    </div>
+
+    <!-- COL ESQUERDA -->
+    <div class="dcol-right" id="colRight">
+      <!-- elementos ocultos mantidos para compatibilidade com fetchState -->
+      <span id="todayPnl" style="display:none">—</span>
+      <div id="wrBar" style="display:none;width:0%"></div>
+
+      <div class="card draggable-card card--terminal">
+        <div class="card-title drag-handle"><span style="display:flex;align-items:center;gap:6px;"><span class="card-header-dot" style="background:#ff5f56;"></span><span class="card-header-dot" style="background:#ffbd2e;"></span><span class="card-header-dot" style="background:#27c93f;"></span>▸ POSIÇÃO ABERTA</span><span class="drag-icon" style="margin-left:4px;">⠿</span><span id="posCount" class="glow-cyan" style="background:rgba(0,245,255,.08);border:1px solid rgba(0,245,255,.2);padding:1px 7px;border-radius:2px;font-size:9px;">0</span></div>
+        <div class="card-body p-0"><div id="posContainer" style="padding:10px;"><div class="pos-empty">[ SEM POSIÇÃO ABERTA ]</div></div></div>
+      </div>
+
+      <div class="card draggable-card card--terminal" id="signalCard">
+        <div class="card-title drag-handle">
+          <span style="display:flex;align-items:center;gap:6px;">
+            <span class="card-header-dot" style="background:#ff5f56;"></span>
+            <span class="card-header-dot" style="background:#ffbd2e;"></span>
+            <span class="card-header-dot" style="background:#27c93f;"></span>
+            ▸ COMANDANTE
+          </span>
+          <span style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+            <span id="signalBadge" class="signal-badge signal-wait" style="font-size:8px;">AGUARDANDO</span>
+            <span class="drag-icon">⠿</span>
+          </span>
+        </div>
+        <div class="card-body" style="padding:16px 12px 10px;display:flex;flex-direction:column;align-items:center;">
+          <svg id="cmdEyeSvg" width="92" height="84" viewBox="0 0 104 96" style="overflow:visible;">
+            <g id="cmdFloatGroup" style="animation:cmdFloat 4.5s ease-in-out infinite;transform-origin:52px 58px;">
+              <g id="cmdOrbits" style="opacity:0.9;">
+                <g>
+                  <ellipse class="cmd-orbit-ellipse" cx="52" cy="58" rx="38" ry="14" fill="none" stroke-width="0.8" transform="rotate(0 52 58)"></ellipse>
+                  <circle class="cmd-orbit-particle" r="2.2">
+                    <animateMotion dur="6s" repeatCount="indefinite" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
+                  </circle>
+                </g>
+                <g>
+                  <ellipse class="cmd-orbit-ellipse" cx="52" cy="58" rx="38" ry="14" fill="none" stroke-width="0.8" transform="rotate(60 52 58)"></ellipse>
+                  <circle class="cmd-orbit-particle" r="2.2">
+                    <animateMotion dur="8s" repeatCount="indefinite" rotate="60" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
+                  </circle>
+                </g>
+                <g>
+                  <ellipse class="cmd-orbit-ellipse" cx="52" cy="58" rx="38" ry="14" fill="none" stroke-width="0.8" transform="rotate(120 52 58)"></ellipse>
+                  <circle class="cmd-orbit-particle" r="2.2">
+                    <animateMotion dur="7s" repeatCount="indefinite" rotate="120" path="M 90,58 A 38,14 0 1 1 14,58 A 38,14 0 1 1 90,58"></animateMotion>
+                  </circle>
+                </g>
+              </g>
+              <polygon id="cmdTriangle" points="52,14 90,80 14,80" fill="none" stroke="var(--cmd-color, #666)" stroke-width="2.5" stroke-linejoin="round" style="transition:stroke 0.3s,filter 0.4s;filter:drop-shadow(0 0 var(--cmd-glow-blur, 6px) var(--cmd-color, #666));"></polygon>
+              <circle id="cmdConfGlow" cx="52" cy="58" r="20" fill="var(--cmd-color, #666)" opacity="0" style="transition:fill 0.3s,opacity 0.4s,r 0.4s;"></circle>
+              <circle id="cmdEyeGlow" cx="52" cy="58" r="17" fill="var(--cmd-color, #666)" opacity="0.18" style="transition:fill 0.3s,opacity 0.4s;animation:cmdGlow 2.8s ease-in-out infinite;"></circle>
+              <g id="cmdBlinkGroup" style="animation:cmdBlink 5.5s ease-in-out infinite;transform-origin:52px 58px;">
+                <ellipse cx="52" cy="58" rx="15" ry="9" fill="#0a0e14" stroke="rgba(255,255,255,0.85)" stroke-width="1.2"></ellipse>
+                <circle id="cmdEyeIris" cx="52" cy="58" r="6" fill="var(--cmd-color, #666)" style="transition:fill 0.3s;animation:cmdIrisPulse 2.8s ease-in-out infinite;"></circle>
+                <circle cx="52" cy="58" r="2.4" fill="#0a0e14"></circle>
+                <circle cx="49.5" cy="55.5" r="1.1" fill="rgba(255,255,255,0.55)" style="animation:cmdSparkle 2.8s ease-in-out infinite;"></circle>
+              </g>
+            </g>
+          </svg>
+          <div id="cmdEyePhrase" style="font-family:var(--font-mono);font-size:10px;color:var(--text2);text-align:center;letter-spacing:0.5px;min-height:14px;margin-bottom:4px;">😴 Aguardando oportunidade...</div>
+
+          <div class="score-big" style="padding:6px 0 10px;border-top:1px solid rgba(0,245,255,.08);border-bottom:1px solid rgba(0,245,255,.08);width:100%;text-align:center;margin-top:6px;">
+            <div class="score-num glow-cyan" id="scoreNum" style="font-size:56px;">—<span class="score-denom">/100</span></div>
+            <div class="score-label" id="scoreModeLabel">CONFIANÇA DO MODO ATIVO</div>
+          </div>
+          <!-- Mini scores dos 3 modos — só o ativo fica destacado -->
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:10px;margin-bottom:8px;width:100%;" id="modeScoresGrid">
+            <div id="miniPump" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
+              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">PUMP</div>
+              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniPumpVal">—</div>
+            </div>
+            <div id="miniRev" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
+              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">REVERSAL</div>
+              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniRevVal">—</div>
+            </div>
+            <div id="miniStandby" style="text-align:center;padding:5px 3px;border-radius:3px;border:1px solid rgba(0,245,255,.12);transition:all .3s;">
+              <div style="font-family:var(--font-mono);font-size:7px;letter-spacing:1px;color:var(--text2);">STANDBY</div>
+              <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text2);" id="miniStandbyVal">—</div>
+            </div>
+          </div>
+          <div style="margin-top:4px;width:100%;">
+            <div class="d-flex justify-content-between mb-1" style="font-size:9px;color:var(--text2);font-family:var(--font-mono);"><span>FORÇA DO SINAL</span><span id="signalStrength">0%</span></div>
+            <div class="strength-bar-bg" style="height:5px;border-radius:3px;"><div class="strength-bar-fill" id="signalStrengthBar" style="width:0%"></div></div>
+          </div>
+          <div id="scoreReasons" class="mt-2" style="width:100%;"></div>
+        </div>
+      </div>
+    </div>
+
   </div><!-- /dash-top -->
 
   <!-- ── LINHA INFERIOR (altura fixa 140px) ── -->
   <div class="dash-bot">
 
-    <!-- Comandante — alinhado com col esquerda -->
-    <div style="min-width:0;height: 20vh;">
-      <div class="cmd-strip h-100 d-flex flex-column" style="overflow:hidden;">
-        <div class="cmd-block cmd-block-mode flex-shrink-0">
-          <div class="cmd-label">▸ COMMANDER</div>
-          <div id="comandanteMode" class="cmd-mode-text">—</div>
-          <div id="comandanteDesc" class="cmd-desc">aguardando MTF...</div>
+    <!-- Stats FIXO no dash-bot — não arrastável -->
+    <div style="min-width:0;height:100%;" id="botStatsCard">
+      <div class="cmd-terminal h-100">
+        <div class="cmd-terminal-header">
+          <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
+          <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
+          <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
+          <span class="cmd-terminal-title">ESTATÍSTICAS</span>
         </div>
-        <div class="cmd-block cmd-block-ind flex-grow-1" style="overflow-y:auto;min-height:0;">
-          <div class="cmd-label">CONDIÇÕES</div>
-          <div class="cmd-ind-section">
-            <div class="cmd-ind-header">1H — MACRO</div>
-            <div class="cmd-ind-row"><span class="cmd-ind-key">EMA50 > EMA200</span><span id="cmdMacro" class="cmd-ind-val">—</span></div>
-            <div class="cmd-ind-row"><span class="cmd-ind-key">RSI</span><span id="cmdRsi" class="cmd-ind-val">—</span></div>
+        <div class="card-body" style="padding:10px 14px;display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;align-content:center;">
+          <div style="text-align:center;padding:6px 4px;border-radius:4px;background:rgba(0,245,255,.03);border:1px solid rgba(0,245,255,.06);">
+            <div style="font-size:7px;letter-spacing:2px;color:var(--text2);margin-bottom:4px;text-transform:uppercase;">HOJE PnL</div>
+            <div id="botStatToday" style="font-family:var(--font-mono);font-size:15px;font-weight:700;color:var(--cyan);">—</div>
+          </div>
+          <div style="text-align:center;padding:6px 4px;border-radius:4px;background:rgba(0,245,255,.03);border:1px solid rgba(0,245,255,.06);">
+            <div style="font-size:7px;letter-spacing:2px;color:var(--text2);margin-bottom:4px;text-transform:uppercase;">TOTAL</div>
+            <div id="botStatTotal" style="font-family:var(--font-mono);font-size:15px;font-weight:700;color:var(--cyan);">—</div>
+          </div>
+          <div style="text-align:center;padding:6px 4px;border-radius:4px;background:rgba(255,215,0,.03);border:1px solid rgba(255,215,0,.08);">
+            <div style="font-size:7px;letter-spacing:2px;color:var(--text2);margin-bottom:4px;text-transform:uppercase;">SALDO</div>
+            <div id="botStatBalance" style="font-family:var(--font-mono);font-size:15px;font-weight:700;color:var(--yellow);">—</div>
+          </div>
+          <div style="text-align:center;padding:6px 4px;border-radius:4px;background:rgba(0,255,136,.03);border:1px solid rgba(0,255,136,.08);">
+            <div style="font-size:7px;letter-spacing:2px;color:var(--text2);margin-bottom:4px;text-transform:uppercase;">WIN RATE</div>
+            <div id="botStatWr" style="font-family:var(--font-mono);font-size:15px;font-weight:700;color:var(--green);">—</div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- Intel bar — alinhada com col central (gráfico) -->
-    <div style="min-width:0;height: 20vh;">
-      <div class="intel-bar">
-        <div class="intel-item"><div class="intel-label">BUY PRESSURE.</div><div class="intel-val" id="orderbookPressure">--</div></div>
+    <!-- Intel bar — gauges SVG ─────────────────────────────── -->
+    <div style="min-width:0;height:20vh;">
+      <div class="cmd-terminal h-100">
+        <div class="cmd-terminal-header">
+          <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
+          <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
+          <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
+          <span class="cmd-terminal-title">INTELIGÊNCIA DE MERCADO</span>
+        </div>
+        <div class="intel-bar">
+        <!-- BUY PRESSURE -->
+        <div class="intel-item">
+          <div class="intel-label">BUY PRESSURE</div>
+          <svg class="gauge-svg" viewBox="0 0 100 60" id="gaugePressureSvg">
+            <defs>
+              <linearGradient id="gpGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%"   stop-color="#ff3e6c"/>
+                <stop offset="40%"  stop-color="#ffd900"/>
+                <stop offset="100%" stop-color="#00ff88"/>
+              </linearGradient>
+            </defs>
+            <path d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="6" stroke-linecap="round"/>
+            <path class="gauge-arc" id="gaugePressureArc" d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="url(#gpGrad)" stroke-width="6" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="126"/>
+            <line class="gauge-needle" id="gaugePressureNeedle" x1="50" y1="55" x2="50" y2="20" stroke="#888" stroke-width="1.5" stroke-linecap="round" transform="rotate(-90,50,55)" style="transition:transform .8s cubic-bezier(.34,1.56,.64,1)"/>
+            <circle id="gaugePressurePivot" cx="50" cy="55" r="3" fill="#888" style=""/>
+          </svg>
+          <div class="intel-val" id="orderbookPressure">--</div>
+        </div>
         <div class="intel-divider"></div>
-        <div class="intel-item"><div class="intel-label">FEAR/GREED</div><div class="intel-val" id="fearGreed">--</div></div>
+
+        <!-- FEAR/GREED -->
+        <div class="intel-item">
+          <div class="intel-label">FEAR/GREED</div>
+          <svg class="gauge-svg" viewBox="0 0 100 60" id="gaugeFearSvg">
+            <defs>
+              <linearGradient id="fgGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%"   stop-color="#ff3e6c"/>
+                <stop offset="50%"  stop-color="#ffd900"/>
+                <stop offset="100%" stop-color="#00ff88"/>
+              </linearGradient>
+            </defs>
+            <path d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="6" stroke-linecap="round"/>
+            <path class="gauge-arc" id="gaugeFearArc" d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="url(#fgGrad)" stroke-width="6" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="126"/>
+            <line class="gauge-needle" id="gaugeFearNeedle" x1="50" y1="55" x2="50" y2="20" stroke="#888" stroke-width="1.5" stroke-linecap="round" transform="rotate(-90,50,55)" style="transition:transform .8s cubic-bezier(.34,1.56,.64,1)"/>
+            <circle id="gaugeFearPivot" cx="50" cy="55" r="3" fill="#888" style=""/>
+          </svg>
+          <div class="intel-val" id="fearGreed">--</div>
+        </div>
         <div class="intel-divider"></div>
-        <div class="intel-item"><div class="intel-label">WHALE ACT.</div><div class="intel-val" id="whaleActivity">--</div></div>
+
+        <!-- WHALE ACT. -->
+        <div class="intel-item">
+          <div class="intel-label">WHALE ACT.</div>
+          <svg class="gauge-svg" viewBox="0 0 100 60" id="gaugeWhaleSvg">
+            <defs>
+              <linearGradient id="waGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%"   stop-color="#ff3e6c"/>
+                <stop offset="40%"  stop-color="#ffd900"/>
+                <stop offset="100%" stop-color="#00ff88"/>
+              </linearGradient>
+            </defs>
+            <path d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="6" stroke-linecap="round"/>
+            <path class="gauge-arc" id="gaugeWhaleArc" d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="url(#waGrad)" stroke-width="6" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="126"/>
+            <line class="gauge-needle" id="gaugeWhaleNeedle" x1="50" y1="55" x2="50" y2="20" stroke="#888" stroke-width="1.5" stroke-linecap="round" transform="rotate(-90,50,55)" style="transition:transform .8s cubic-bezier(.34,1.56,.64,1)"/>
+            <circle id="gaugeWhalePivot" cx="50" cy="55" r="3" fill="#888" style=""/>
+          </svg>
+          <div class="intel-val" id="whaleActivity">--</div>
+        </div>
         <div class="intel-divider"></div>
-        <div class="intel-item"><div class="intel-label">TREND</div><div class="intel-val" id="trendStatus">--</div></div>
+
+        <!-- TREND -->
+        <div class="intel-item">
+          <div class="intel-label">TREND</div>
+          <svg class="gauge-svg" viewBox="0 0 100 60" id="gaugeTrendSvg">
+            <defs>
+              <linearGradient id="trGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%"   stop-color="#ff3e6c"/>
+                <stop offset="40%"  stop-color="#ffd900"/>
+                <stop offset="100%" stop-color="#00ff88"/>
+              </linearGradient>
+            </defs>
+            <path d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="6" stroke-linecap="round"/>
+            <path class="gauge-arc" id="gaugeTrendArc" d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="url(#trGrad)" stroke-width="6" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="126"/>
+            <line class="gauge-needle" id="gaugeTrendNeedle" x1="50" y1="55" x2="50" y2="20" stroke="#888" stroke-width="1.5" stroke-linecap="round" transform="rotate(0,50,55)" style="transition:transform .8s cubic-bezier(.34,1.56,.64,1)"/>
+            <circle id="gaugeTrendPivot" cx="50" cy="55" r="3" fill="#888" style=""/>
+            <text x="12" y="58" font-family="monospace" font-size="6" fill="var(--red)" opacity=".7">BEAR</text>
+            <text x="72" y="58" font-family="monospace" font-size="6" fill="var(--green)" opacity=".7">BULL</text>
+          </svg>
+          <div class="intel-val" id="trendStatus">--</div>
+        </div>
         <div class="intel-divider"></div>
-        <div class="intel-item"><div class="intel-label">VOL RATIO</div><div class="intel-val" id="volumeRatio">--</div></div>
+
+        <!-- VOL RATIO -->
+        <div class="intel-item">
+          <div class="intel-label">VOL RATIO</div>
+          <svg class="gauge-svg" viewBox="0 0 100 60" id="gaugeVolSvg">
+            <defs>
+              <linearGradient id="vrGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%"   stop-color="#ff3e6c"/>
+                <stop offset="40%"  stop-color="#ffd900"/>
+                <stop offset="100%" stop-color="#00ff88"/>
+              </linearGradient>
+            </defs>
+            <path d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="6" stroke-linecap="round"/>
+            <path class="gauge-arc" id="gaugeVolArc" d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="url(#vrGrad)" stroke-width="6" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="126"/>
+            <line class="gauge-needle" id="gaugeVolNeedle" x1="50" y1="55" x2="50" y2="20" stroke="#888" stroke-width="1.5" stroke-linecap="round" transform="rotate(-90,50,55)" style="transition:transform .8s cubic-bezier(.34,1.56,.64,1)"/>
+            <circle id="gaugeVolPivot" cx="50" cy="55" r="3" fill="#888" style=""/>
+          </svg>
+          <div class="intel-val" id="volumeRatio">--</div>
+        </div>
         <div class="intel-divider"></div>
-        <div class="intel-item"><div class="intel-label">MOMENTUM</div><div class="intel-val" id="momentumStatus">--</div></div>
+
+        <!-- MOMENTUM -->
+        <div class="intel-item">
+          <div class="intel-label">MOMENTUM</div>
+          <svg class="gauge-svg" viewBox="0 0 100 60" id="gaugeMomSvg">
+            <defs>
+              <linearGradient id="moGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%"   stop-color="#ff3e6c"/>
+                <stop offset="40%"  stop-color="#ffd900"/>
+                <stop offset="100%" stop-color="#00ff88"/>
+              </linearGradient>
+            </defs>
+            <path d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="6" stroke-linecap="round"/>
+            <path class="gauge-arc" id="gaugeMomArc" d="M10,55 A40,40 0 0,1 90,55" fill="none" stroke="url(#moGrad)" stroke-width="6" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="126"/>
+            <line class="gauge-needle" id="gaugeMomNeedle" x1="50" y1="55" x2="50" y2="20" stroke="#888" stroke-width="1.5" stroke-linecap="round" transform="rotate(-90,50,55)" style="transition:transform .8s cubic-bezier(.34,1.56,.64,1)"/>
+            <circle id="gaugeMomPivot" cx="50" cy="55" r="3" fill="#888" style=""/>
+          </svg>
+          <div class="intel-val" id="momentumStatus">--</div>
+        </div>
+        </div>
       </div>
     </div>
 
@@ -301,10 +445,13 @@
 <!-- ══ TAB 3 — CONFIG ═══════════════════════════════════════════════════════ -->
 <div id="tab-config" class="tab-content">
   <div class="config-wrap">
-    <div class="config-card">
-      <div class="card-title" style="padding:14px 18px;">
-        ▸ CONFIGURAÇÕES DO BOT
-        <span id="cfgSaved" style="font-size:9px;color:var(--green);display:none;">✓ SALVO</span>
+    <div class="cmd-terminal" style="width:100%;max-width:520px;">
+      <div class="cmd-terminal-header">
+        <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
+        <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
+        <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
+        <span class="cmd-terminal-title">CONFIGURAÇÕES DO BOT</span>
+        <span id="cfgSaved" style="font-size:9px;color:var(--green);display:none;margin-left:auto;">✓ SALVO</span>
       </div>
 
       <div style="padding:12px 16px 4px;">
@@ -324,8 +471,8 @@
         <input type="range" class="cfg-slider slider-green"  id="s_trail_min" min="0.1" max="10"  step="0.1" value="1.5">
       </div>
       <div class="cfg-row">
-        <div class="cfg-label-row"><span class="cfg-name">TRAIL OFFSET</span>       <span class="cfg-val glow-cyan"   id="v_trail_off">0.8%</span></div>
-        <input type="range" class="cfg-slider slider-cyan"   id="s_trail_off" min="0.1" max="10"  step="0.1" value="0.8">
+        <div class="cfg-label-row"><span class="cfg-name">BREAKEVEN (GATILHO)</span>   <span class="cfg-val glow-cyan"   id="v_breakeven">0.9%</span></div>
+        <input type="range" class="cfg-slider slider-cyan"   id="s_breakeven" min="0.3" max="5"   step="0.1" value="0.9">
       </div>
       <div class="cfg-row">
         <div class="cfg-label-row"><span class="cfg-name">TP PARCIAL (GATILHO)</span><span class="cfg-val glow-yellow" id="v_tp_pct">2.5%</span></div>
@@ -350,11 +497,20 @@
 <!-- ══ TAB 4 — API SETTINGS ═════════════════════════════════════════════════ -->
 <div id="tab-api" class="tab-content">
   <div class="api-layout">
-    <div class="api-box">
+    <div class="cmd-terminal" style="max-width:500px;width:100%;">
+      <div class="cmd-terminal-header">
+        <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
+        <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
+        <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
+        <span class="cmd-terminal-title">API SETTINGS — COINEX</span>
+      </div>
+      <div style="padding:20px 24px;">
       <div class="api-notice">
         ⚠ As chaves são salvas criptografadas no banco de dados.<br>
         Nunca compartilhe suas chaves. Use permissão apenas de leitura e negociação, <strong>SEM PERMISSÃO DE SAQUE</strong>.
       </div>
+
+      <div id="apiRotationWarning" style="display:none;margin-bottom:14px;padding:8px 12px;border-radius:6px;background:rgba(255,180,0,0.12);border:1px solid var(--yellow,#ffb400);color:var(--yellow,#ffb400);font-size:12px;line-height:1.4;"></div>
 
       <label class="api-field-label">EXCHANGE</label>
       <select id="cfg_exchange" class="api-field-input" style="cursor:pointer;margin-bottom:14px;">
@@ -382,11 +538,161 @@
         <button id="btnTestarApi" class="api-btn api-btn-test">🔌 TESTAR</button>
         <button id="btnAtivar2fa" class="api-btn api-btn-2fa">🔐 2FA</button>
       </div>
+      </div>
     </div>
   </div>
 </div>
 
-<!-- ══ MODAL 2FA ════════════════════════════════════════════════════════════ -->
+<!-- ══ TAB 5 — SUPORTE ══════════════════════════════════════════════════════ -->
+<div id="tab-support" class="tab-content">
+
+  <div class="api-layout">
+    <div class="cmd-terminal" style="max-width:500px;width:100%;">
+
+      <!-- Header — bolinhas + botões de alternar dentro do card -->
+      <div class="cmd-terminal-header" style="gap:10px;">
+        <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
+        <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
+        <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
+        <button class="support-subtab-btn active" data-subtab="new" type="button" style="margin-left:6px;">
+          <i class="bi bi-send"></i> ENVIAR TICKET
+        </button>
+        <button class="support-subtab-btn" data-subtab="list" type="button">
+          <i class="bi bi-ticket-detailed"></i> MEUS TICKETS
+        </button>
+      </div>
+
+      <!-- Painel: novo ticket -->
+      <div class="support-subtab-panel" data-subtab-panel="new" style="padding:20px 24px;">
+        <div class="api-notice">
+          🎫 Encontrou um problema ou tem alguma dúvida? Abra um ticket e nossa equipe responde o mais rápido possível.
+        </div>
+
+        <label class="api-field-label">CATEGORIA</label>
+        <select id="ticketCategory" class="api-field-input" style="cursor:pointer;margin-bottom:14px;">
+          <option value="bug">🐛 Bug / Erro no sistema</option>
+          <option value="duvida">❓ Dúvida sobre o uso</option>
+          <option value="financeiro">💰 Questão financeira / trade</option>
+          <option value="seguranca">🔒 Segurança da conta</option>
+          <option value="sugestao">💡 Sugestão de melhoria</option>
+          <option value="outro" selected>📋 Outro assunto</option>
+        </select>
+
+        <label class="api-field-label">PRIORIDADE</label>
+        <select id="ticketPriority" class="api-field-input" style="cursor:pointer;margin-bottom:14px;">
+          <option value="baixa">Baixa</option>
+          <option value="normal" selected>Normal</option>
+          <option value="alta">Alta</option>
+        </select>
+
+        <label class="api-field-label">ASSUNTO</label>
+        <input class="api-field-input" id="ticketSubject" type="text" placeholder="Resumo do problema" maxlength="200">
+
+        <label class="api-field-label">DESCRIÇÃO</label>
+        <textarea class="api-field-input" id="ticketMessage" rows="6" maxlength="5000"
+          placeholder="Descreva o problema com o máximo de detalhes possível: o que aconteceu, quando, e o que você esperava que acontecesse."
+          style="resize:vertical;min-height:120px;font-family:var(--font-mono);"></textarea>
+
+        <div id="ticketMsg"></div>
+
+        <div class="api-btn-row">
+          <button id="btnEnviarTicket" class="api-btn api-btn-save">📨 ENVIAR TICKET</button>
+        </div>
+      </div>
+
+      <!-- Painel: meus tickets -->
+      <div class="support-subtab-panel" data-subtab-panel="list" style="display:none;flex-direction:column;min-height:0;">
+        <div style="padding:12px 24px;flex-shrink:0;display:flex;justify-content:flex-end;">
+          <button id="btnRefreshTickets" class="api-btn" style="flex:0 0 auto;padding:4px 10px;font-size:9px;">
+            <i class="bi bi-arrow-clockwise"></i> ATUALIZAR
+          </button>
+        </div>
+        <div style="padding:0 24px 20px;flex:1;min-height:0;display:flex;flex-direction:column;">
+          <div id="ticketsList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;min-height:200px;">
+            <div style="text-align:center;color:var(--text3);font-family:var(--font-mono);font-size:11px;padding:30px 0;">
+              Carregando tickets...
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- ══ MODAL DETALHE DO TICKET ═════════════════════════════════════════════ -->
+<div id="ticketDetailModal" style="display:none;position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.7);backdrop-filter:blur(4px);align-items:center;justify-content:center;">
+  <div class="modal-content-cyber" style="max-width:500px;width:90%;max-height:80vh;display:flex;flex-direction:column;padding:0;text-align:left;overflow:hidden;">
+
+    <!-- Header — separado do corpo, fundo e borda próprios -->
+    <div style="background:rgba(0,245,255,.06);border-bottom:1px solid var(--cyan-line);padding:16px 24px;flex-shrink:0;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+        <h2 id="ticketDetailSubject" style="color:var(--cyan);font-family:var(--font-mono);font-size:14px;letter-spacing:1px;margin:0;flex:1;text-align:left;"></h2>
+        <button id="btnDeleteTicket" title="Excluir ticket" style="background:none;border:none;color:var(--red,#ff4d4d);font-size:15px;cursor:pointer;line-height:1;flex-shrink:0;padding:2px 4px;">
+          <i class="bi bi-trash3"></i>
+        </button>
+        <button id="btnCloseTicketDetail" style="background:none;border:none;color:var(--text2);font-size:20px;cursor:pointer;line-height:1;flex-shrink:0;">&times;</button>
+      </div>
+      <div id="ticketDetailMeta" style="font-family:var(--font-mono);font-size:9px;color:var(--text3);margin-top:8px;text-align:left;"></div>
+    </div>
+
+    <!-- Corpo — thread + resposta, com o padding que antes era do modal inteiro -->
+    <div style="padding:20px 24px;display:flex;flex-direction:column;flex:1;min-height:0;">
+      <div id="ticketDetailThread" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;margin-bottom:12px;min-height:150px;max-height:350px;"></div>
+      <div style="display:flex;gap:8px;">
+        <input class="api-field-input" id="ticketReplyInput" type="text" placeholder="Digite sua resposta..." style="flex:1;" maxlength="5000">
+        <button id="btnSendTicketReply" class="api-btn api-btn-save" style="flex:0 0 auto;white-space:nowrap;padding:11px 20px;">ENVIAR</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ══ MODAL CONFIRMAR EXCLUSÃO DE TICKET ═════════════════════════════════ -->
+<div id="confirmDeleteTicketModal" style="display:none;position:fixed;inset:0;z-index:2100;background:rgba(0,0,0,.75);backdrop-filter:blur(4px);align-items:center;justify-content:center;">
+  <div class="modal-content-cyber" style="max-width:380px;width:90%;padding:0;text-align:left;overflow:hidden;">
+
+    <div style="background:rgba(255,77,77,.08);border-bottom:1px solid rgba(255,77,77,.3);padding:16px 24px;display:flex;align-items:center;gap:10px;">
+      <i class="bi bi-exclamation-triangle-fill" style="color:var(--red,#ff4d4d);font-size:18px;"></i>
+      <h2 style="color:var(--red,#ff4d4d);font-family:var(--font-mono);font-size:13px;letter-spacing:1px;margin:0;">EXCLUIR TICKET</h2>
+    </div>
+
+    <div style="padding:20px 24px;">
+      <p style="font-family:var(--font-mono);font-size:12px;color:var(--text1);line-height:1.6;margin:0 0 4px;">
+        Tem certeza que deseja excluir o ticket:
+      </p>
+      <p id="confirmDeleteTicketSubject" style="font-family:var(--font-mono);font-size:12px;color:var(--cyan);font-weight:700;margin:0 0 14px;word-break:break-word;"></p>
+      <p style="font-family:var(--font-mono);font-size:10px;color:var(--text3);margin:0 0 20px;">
+        Essa ação não pode ser desfeita — todas as mensagens da conversa também serão apagadas.
+      </p>
+      <div style="display:flex;gap:10px;">
+        <button id="btnCancelDeleteTicket" class="api-btn" style="flex:1;background:rgba(255,255,255,.05);color:var(--text2);border:1px solid rgba(255,255,255,.1);">
+          CANCELAR
+        </button>
+        <button id="btnConfirmDeleteTicket" class="api-btn" style="flex:1;background:var(--red,#ff4d4d);color:#000;">
+          <i class="bi bi-trash3"></i> EXCLUIR
+        </button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ══ MODAL DE ALERTA/ERRO — estilo cmd-terminal, substitui alert() nativo ══ -->
+<div id="appAlertModal" style="display:none;position:fixed;inset:0;z-index:2200;background:rgba(0,0,0,.75);backdrop-filter:blur(4px);align-items:center;justify-content:center;">
+  <div class="cmd-terminal" style="max-width:380px;width:90%;">
+    <div class="cmd-terminal-header">
+      <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
+      <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
+      <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
+      <span class="cmd-terminal-title" id="appAlertTitle">AVISO</span>
+    </div>
+    <div style="padding:20px 24px;">
+      <p id="appAlertMessage" style="font-family:var(--font-mono);font-size:12px;color:var(--text1);line-height:1.6;margin:0 0 20px;word-break:break-word;"></p>
+      <button id="btnAppAlertOk" class="api-btn api-btn-save" style="width:100%;">OK</button>
+    </div>
+  </div>
+</div>
 <div class="modal-overlay" id="modal2fa">
   <div class="modal-content-cyber">
     <h2 style="color:var(--purple);font-family:var(--font-mono);font-size:14px;letter-spacing:2px;margin-bottom:10px;">[ CONFIGURAR 2FA ]</h2>
@@ -416,7 +722,14 @@
 <div id="toast-area"></div>
 
 <!-- ══════════════════════════════════════════════════════════════════════════
-     📱 MOBILE APP — visível apenas em <768px via mobile.css
+  <!-- elementos ocultos para manter compatibilidade com fetchState -->
+  <span id="hToday"   style="display:none">—</span>
+  <span id="hTotal"   style="display:none">—</span>
+  <span id="hBalance" style="display:none">—</span>
+
+</div><!-- /tab-content-wrap -->
+
+     <!--📱 MOBILE APP — visível apenas em <768px via mobile.css
 ══════════════════════════════════════════════════════════════════════════ -->
 <div id="mobileApp" style="display:none;">
 
@@ -510,8 +823,8 @@
           <input type="range" class="cfg-slider slider-green" id="mb-s_trail_min" min="0.1" max="10" step="0.1" value="1.5">
         </div>
         <div class="mb-cfg-row">
-          <div class="mb-cfg-label-row"><span class="mb-cfg-name">TRAIL OFFSET</span><span class="mb-cfg-val glow-cyan" id="mb-v_trail_off">0.8%</span></div>
-          <input type="range" class="cfg-slider slider-cyan" id="mb-s_trail_off" min="0.1" max="10" step="0.1" value="0.8">
+          <div class="mb-cfg-label-row"><span class="mb-cfg-name">BREAKEVEN (GATILHO)</span><span class="mb-cfg-val glow-cyan" id="mb-v_breakeven">0.9%</span></div>
+          <input type="range" class="cfg-slider slider-cyan" id="mb-s_breakeven" min="0.3" max="5" step="0.1" value="0.9">
         </div>
         <div class="mb-cfg-row">
           <div class="mb-cfg-label-row"><span class="mb-cfg-name">TP PARCIAL (GATILHO)</span><span class="mb-cfg-val glow-yellow" id="mb-v_tp_pct">2.5%</span></div>
@@ -534,6 +847,7 @@
         <div style="font-family:var(--font-mono);font-size:9px;color:var(--yellow,#ffab00);margin-bottom:14px;line-height:1.6;">
           ⚠ Chaves salvas criptografadas. Use apenas permissão de leitura e negociação — <strong>SEM SAQUE</strong>.
         </div>
+        <div id="mb-apiRotationWarning" style="display:none;margin-bottom:14px;padding:8px 12px;border-radius:6px;background:rgba(255,180,0,0.12);border:1px solid var(--yellow,#ffab00);color:var(--yellow,#ffab00);font-size:11px;line-height:1.5;"></div>
         <label class="api-field-label">EXCHANGE</label>
         <select id="mb-cfg_exchange" class="api-field-input" style="cursor:pointer;margin-bottom:14px;">
           <option value="coinex">CoinEx</option>
@@ -577,7 +891,7 @@
 <script src="https://cdn.jsdelivr.net/gh/davidshimjs/qrcodejs/qrcode.min.js"></script>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <script src="{{ url_for('static', filename='js/chart.umd.min.js') }}"></script>
-<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v={{ range(100000,999999) | random }}"></script>
 
 <!-- JS mobile inline — navegação entre abas e espelhamento de dados -->
 <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>

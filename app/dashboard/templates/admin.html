@@ -220,6 +220,8 @@
 </head>
 
 <body>
+<input type="hidden" id="csrf_token_global" name="csrf_token" value="{{ csrf_token() }}">
+<meta name="csrf-token" content="{{ csrf_token() }}">
 
 <!-- ── TOPBAR ──────────────────────────────────────────────── -->
 <div class="topbar d-flex align-items-center justify-content-between">
@@ -261,9 +263,18 @@
   </button>
   <button class="tab-btn" data-tab="tab-logs">
     <i class="bi bi-terminal"></i> Logs
+    {% if honeypot_hits_24h > 0 %}
+    <span style="background:var(--red);color:#fff;border-radius:10px;padding:1px 6px;font-size:9px;margin-left:2px;">{{ honeypot_hits_24h }}</span>
+    {% endif %}
   </button>
   <button class="tab-btn" data-tab="tab-backup">
     <i class="bi bi-archive"></i> Backup
+  </button>
+  <button class="tab-btn" data-tab="tab-support">
+    <i class="bi bi-life-preserver"></i> Suporte
+    {% if open_tickets > 0 %}
+    <span style="background:var(--red);color:#fff;border-radius:10px;padding:1px 6px;font-size:9px;margin-left:2px;">{{ open_tickets }}</span>
+    {% endif %}
   </button>
 </div>
 
@@ -456,7 +467,7 @@
                 {% else %}—{% endif %}
               </td>
               <td>
-                {% if u.api_key %}
+                {% if api_status.get(u.id) %}
                   <span class="has-keys"><i class="bi bi-key-fill"></i> Configuradas</span>
                 {% else %}
                   <span class="no-keys"><i class="bi bi-key"></i> Sem chaves</span>
@@ -487,7 +498,7 @@
                     </button>
                   </form>
                   <!-- Limpar credenciais -->
-                  {% if u.api_key %}
+                  {% if api_status.get(u.id) %}
                   <button type="button" class="btn-act clean"
                           data-user-id="{{ u.id }}" data-username="{{ u.username }}"
                           data-action="clean">
@@ -551,6 +562,49 @@
       {% endfor %}
     </div>
   </div>
+
+  <div class="card-panel" style="margin-top:16px;">
+    <div class="card-head">
+      <div class="ico"><i class="bi bi-shield-exclamation"></i></div>
+      <h2>🍯 Honeypot — Tentativas de Acesso</h2>
+      <span style="margin-left:auto;color:var(--text-dim);font-size:10px;">
+        {{ honeypot_hits_24h }} tentativa{{ 's' if honeypot_hits_24h != 1 else '' }} nas últimas 24h
+      </span>
+    </div>
+    <div class="card-body" style="padding-top:0;">
+      <p style="color:var(--text-dim);font-size:11px;margin-bottom:14px;line-height:1.6;">
+        Rotas-isca (<code>/wp-admin</code>, <code>/.env</code>, <code>/phpmyadmin</code>, etc.) que nenhum usuário
+        legítimo acessaria. Qualquer hit aqui já bloqueou o IP automaticamente.
+      </p>
+      {% if honeypot_hits %}
+      <div class="tbl-wrap">
+        <table class="utbl">
+          <thead>
+            <tr>
+              <th>Quando</th><th>IP</th><th>Rota acessada</th><th>User-Agent</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for hit in honeypot_hits %}
+            <tr>
+              <td style="color:var(--text-dim);font-size:11px;white-space:nowrap;">
+                {{ hit.created_at.strftime('%d/%m/%Y %H:%M') if hit.created_at is not string else hit.created_at[:16].replace('T',' ') }}
+              </td>
+              <td style="font-family:var(--font-mono);font-size:11px;">{{ hit.ip }}</td>
+              <td style="font-family:var(--font-mono);font-size:11px;color:var(--red);">{{ hit.path }}</td>
+              <td style="color:var(--text-dim);font-size:10px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ hit.user_agent }}">
+                {{ hit.user_agent }}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <span style="color:var(--text-dim);font-size:12px;">Nenhuma tentativa registrada ainda.</span>
+      {% endif %}
+    </div>
+  </div>
 </div>
 
 <!-- ══════════════════════════════════════════════════════════
@@ -599,6 +653,65 @@
         </div>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     TAB 5 — SUPORTE
+════════════════════════════════════════════════════════════ -->
+<div id="tab-support" class="tab-content">
+  <div style="display:grid;grid-template-columns:1fr 420px;gap:18px;align-items:start;">
+
+    <!-- Lista de tickets -->
+    <div class="card-panel">
+      <div class="card-head">
+        <div class="ico"><i class="bi bi-ticket-perforated-fill"></i></div>
+        <h2>Tickets de Suporte</h2>
+        <div style="margin-left:auto;display:flex;gap:6px;">
+          <button class="ticket-filter-btn active" data-status="">TODOS</button>
+          <button class="ticket-filter-btn" data-status="aberto">ABERTO</button>
+          <button class="ticket-filter-btn" data-status="em_andamento">EM ANDAMENTO</button>
+          <button class="ticket-filter-btn" data-status="resolvido">RESOLVIDO</button>
+          <button class="ticket-filter-btn" data-status="fechado">FECHADO</button>
+        </div>
+      </div>
+      <div id="admin-tickets-table" style="min-height:200px;">
+        <div style="text-align:center;padding:40px;color:var(--text-dim);font-size:12px;">
+          Carregando tickets...
+        </div>
+      </div>
+    </div>
+
+    <!-- Thread do ticket selecionado -->
+    <div class="card-panel" id="ticket-detail-panel" style="display:none;">
+      <div class="card-head">
+        <div class="ico"><i class="bi bi-chat-left-text-fill"></i></div>
+        <h2 id="ticket-detail-title" style="font-size:12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</h2>
+        <div style="margin-left:auto;display:flex;gap:6px;align-items:center;">
+          <select id="ticket-status-select" style="background:var(--bg);border:1px solid var(--border);
+            color:var(--text);font-family:var(--font-mono);font-size:10px;padding:3px 8px;border-radius:4px;">
+            <option value="aberto">Aberto</option>
+            <option value="em_andamento">Em andamento</option>
+            <option value="resolvido">Resolvido</option>
+            <option value="fechado">Fechado</option>
+          </select>
+          <button id="btn-update-status" class="btn-mc" style="font-size:10px;padding:4px 10px;">Salvar</button>
+          <button id="btn-close-ticket-detail" style="background:none;border:none;color:var(--text-dim);font-size:18px;cursor:pointer;line-height:1;">&times;</button>
+        </div>
+      </div>
+      <div id="ticket-thread" style="padding:14px;display:flex;flex-direction:column;gap:10px;
+        max-height:380px;overflow-y:auto;border-bottom:1px solid var(--border);"></div>
+      <div style="padding:12px;display:flex;gap:8px;">
+        <input type="text" id="admin-reply-input" placeholder="Responder como suporte..."
+          style="flex:1;background:var(--bg);border:1px solid var(--border);color:var(--text);
+          font-family:var(--font-mono);font-size:11px;padding:7px 10px;border-radius:4px;outline:none;"
+          maxlength="5000">
+        <button id="btn-admin-send-reply" class="btn-bot btn-bot-start" style="padding:7px 16px;font-size:11px;white-space:nowrap;">
+          ENVIAR
+        </button>
+      </div>
+    </div>
+
   </div>
 </div>
 
@@ -655,7 +768,53 @@
 <div id="toast-area"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}"></script>
 
+<style>
+/* ── Suporte tab ── */
+.ticket-filter-btn {
+  background:transparent; border:1px solid var(--border); color:var(--text-dim);
+  font-family:var(--font-mono); font-size:9px; letter-spacing:1px; padding:3px 10px;
+  border-radius:3px; cursor:pointer; transition:all .2s; text-transform:uppercase;
+}
+.ticket-filter-btn:hover { border-color:var(--green-dim); color:var(--green); }
+.ticket-filter-btn.active { background:var(--green-dark); border-color:var(--green-dim); color:var(--green); }
+
+.ticket-row {
+  display:grid; grid-template-columns:36px 100px 1fr 80px 90px 70px 48px;
+  align-items:center; gap:8px;
+  padding:9px 14px; border-bottom:1px solid var(--border);
+  font-size:11px; cursor:pointer; transition:background .15s;
+}
+.ticket-row:hover { background:var(--bg-hover); }
+.ticket-row.selected { background:rgba(0,255,136,.06); border-left:2px solid var(--green); }
+.ticket-row-head {
+  display:grid; grid-template-columns:36px 100px 1fr 80px 90px 70px 48px;
+  gap:8px; padding:7px 14px;
+  border-bottom:1px solid var(--border);
+  font-size:9px; letter-spacing:1.5px; color:var(--text-dim); text-transform:uppercase;
+}
+
+.ts-badge { font-size:9px; padding:2px 7px; border-radius:3px; letter-spacing:1px; font-weight:600; }
+.ts-aberto       { background:rgba(255,209,102,.1); border:1px solid rgba(255,209,102,.25); color:var(--yellow); }
+.ts-em_andamento { background:rgba(76,201,240,.1);  border:1px solid rgba(76,201,240,.25);  color:var(--blue); }
+.ts-resolvido    { background:rgba(0,255,136,.08);  border:1px solid rgba(0,255,136,.2);   color:var(--green); }
+.ts-fechado      { background:rgba(255,255,255,.04);border:1px solid var(--border);         color:var(--text-dim); }
+
+.tp-urgente { color:var(--red);      font-weight:700; }
+.tp-alta    { color:var(--yellow); }
+.tp-normal  { color:var(--blue); }
+.tp-baixa   { color:var(--text-dim); }
+
+.msg-bubble-adm {
+  max-width:85%; padding:9px 13px; border-radius:8px; font-size:11px;
+  line-height:1.6; white-space:pre-wrap; word-break:break-word;
+}
+.msg-from-user  { align-self:flex-end; background:rgba(76,201,240,.07); border:1px solid rgba(76,201,240,.2); }
+.msg-from-admin { align-self:flex-start; background:rgba(0,255,136,.06); border:1px solid rgba(0,255,136,.2); }
+.msg-meta-adm   { font-size:9px; color:var(--text-dim); margin-bottom:4px; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script src="{{ url_for('static', filename='js/admin.js') }}"></script>
 </body>
 </html>

@@ -1,110 +1,513 @@
 """
-security.py — Camada de segurança centralizada
+security.py — Camada de segurança centralizada v3.0
 TRADER_BOT/app/security.py
 
-Responsabilidades:
-  1. Criptografia Fernet para credenciais da exchange
-  2. Validação de input para todos os endpoints de config
-  3. Função is_market_safe() — filtro de sanidade antes de qualquer trade
-  4. Helpers de ambiente (.env)
+Stack de segurança:
+  • Envelope Encryption (DEK + KEK) — credenciais da exchange
+      KEK (Key Encryption Key) = AES_KEY no .env — nunca toca o banco
+      DEK (Data Encryption Key) = chave AES-256 aleatória por credencial
+      A DEK é cifrada pela KEK e armazenada junto com o ciphertext.
+      Compromisso do banco → atacante tem DEKs cifradas mas não a KEK.
+      Compromisso do .env  → atacante tem a KEK mas não os dados (no banco).
+      Ambos precisam ser comprometidos simultaneamente.
 
-Uso no dashboard_server.py:
-    from app.security import encrypt_credential, decrypt_credential, validate_config
+  • AES-256-GCM  — cifra o plaintext com a DEK (AEAD, 256 bits)
+  • Argon2id     — hashing de senhas (OWASP #1, PHC winner 2015)
+  • Pepper       — segredo externo concatenado antes do hash Argon2id
 
-Uso no bot_v6.py:
-    from app.security import is_market_safe
+Variáveis de ambiente obrigatórias:
+  AES_KEY         — 32 bytes hex (64 chars). Gere com:
+                    python -c "import secrets; print(secrets.token_hex(32))"
+  PASSWORD_PEPPER — 64 bytes hex (128 chars). Gere com:
+                    python -c "import secrets; print(secrets.token_hex(64))"
+
+Formato do token envelope (base64url):
+  [ version:1 | enc_dek:60 | nonce_data:12 | ciphertext+tag:N ] → base64url
+  version   = 0x03 (distingue de AES direto 0x02 e Fernet 0x80)
+  enc_dek   = DEK (32 bytes) cifrada pela KEK via AES-256-GCM (nonce fixo
+              derivado do KEK via HKDF, 12 bytes) + tag 16 bytes = 60 bytes
+              Nota: enc_dek usa nonce derivado deterministicamente do KEK
+              para que a DEK cifrada seja estável e verificável.
+  nonce_data= nonce aleatório para cifrar o plaintext com a DEK
+  ciphertext= plaintext cifrado com DEK + GCM tag (16 bytes)
 """
 
 import os
 import math
 import base64
 import logging
+import hmac
+import hashlib
 from typing import Optional
 
 log = logging.getLogger(__name__)
 
 # ══════════════════════════════════════════════════════════════
-# 1. CRIPTOGRAFIA FERNET — credenciais da exchange
+# 1. ENVELOPE ENCRYPTION — DEK + KEK
+#
+# Como funciona:
+#   Encrypt:
+#     1. Gera DEK aleatória de 32 bytes
+#     2. Cifra o plaintext com a DEK via AES-256-GCM (nonce aleatório)
+#     3. Cifra a DEK com a KEK (AES_KEY) via AES-256-GCM
+#     4. Serializa: version | enc_dek | nonce_data | ciphertext
+#
+#   Decrypt:
+#     1. Deserializa o token
+#     2. Decifra a enc_dek com a KEK → obtém DEK
+#     3. Decifra o ciphertext com a DEK → obtém plaintext
+#
+# Vantagem sobre AES direto:
+#   • Banco comprometido: atacante tem enc_dek mas não a KEK (no .env)
+#   • .env comprometido: atacante tem KEK mas não os dados (no banco)
+#   • Rotação de KEK: re-cifra apenas as DEKs, não todos os dados
+#   • Isolamento: cada credencial tem sua própria DEK aleatória
 # ══════════════════════════════════════════════════════════════
 
-def _get_fernet():
+_ENV_VERSION  = b'\x03'   # envelope encryption
+_AES_VERSION  = b'\x02'   # AES direto legado
+_NONCE_SIZE   = 12         # 96 bits GCM
+_TAG_SIZE     = 16         # 128 bits GCM tag
+_DEK_SIZE     = 32         # 256 bits DEK
+_ENC_DEK_SIZE = _NONCE_SIZE + _DEK_SIZE + _TAG_SIZE  # 60 bytes
+
+
+def _get_kek() -> bytes:
     """
-    Carrega ou cria a chave Fernet a partir do ambiente.
-
-    Prioridade:
-      1. Variável de ambiente FERNET_KEY (ideal para produção)
-      2. Arquivo .fernet_key na raiz do projeto (fallback local)
-
-    NUNCA commite o arquivo .fernet_key no git.
-    Adicione ao .gitignore: .fernet_key
+    Carrega a KEK (Key Encryption Key) do ambiente.
+    Nunca deve estar no banco — apenas no .env.
     """
-    from cryptography.fernet import Fernet
-
-    key_env = os.getenv("FERNET_KEY", "").strip()
-    if key_env:
-        try:
-            return Fernet(key_env.encode())
-        except Exception:
-            log.error("FERNET_KEY inválida no ambiente. Verifique o .env")
-            raise
-
-    key_file = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        ".fernet_key"
-    )
-    if os.path.exists(key_file):
-        key = open(key_file, "rb").read().strip()
-    else:
-        key = Fernet.generate_key()
-        with open(key_file, "wb") as f:
-            f.write(key)
-        log.warning(
-            "Chave Fernet gerada em '%s'. "
-            "ADICIONE ao .gitignore e exporte como FERNET_KEY no ambiente de produção.",
-            key_file
+    raw = os.getenv("AES_KEY", "").strip()
+    if not raw:
+        raise RuntimeError(
+            "AES_KEY não definida no .env. Gere com:\n"
+            "python -c \"import secrets; print(secrets.token_hex(32))\""
         )
-    return Fernet(key)
+    try:
+        key = bytes.fromhex(raw)
+    except ValueError:
+        raise RuntimeError("AES_KEY deve ser hexadecimal válido (64 chars).")
+    if len(key) != 32:
+        raise RuntimeError(f"AES_KEY deve ter 32 bytes. Recebido: {len(key)}.")
+    return key
 
+
+def _aes_gcm_encrypt(key: bytes, plaintext: bytes, nonce: bytes) -> bytes:
+    """AES-256-GCM encrypt. Retorna ciphertext+tag."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    return AESGCM(key).encrypt(nonce, plaintext, None)
+
+
+def _aes_gcm_decrypt(key: bytes, ciphertext: bytes, nonce: bytes) -> bytes:
+    """AES-256-GCM decrypt. Levanta InvalidTag se adulterado."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.exceptions import InvalidTag
+    return AESGCM(key).decrypt(nonce, ciphertext, None)
+
+
+def _derive_dek_nonce(kek: bytes, salt: bytes = b"amtech-dek-wrap-v1") -> bytes:
+    """
+    Deriva um nonce determinístico de 12 bytes para cifrar a DEK.
+    Usa HMAC-SHA256(kek, salt) truncado — estável e único por KEK.
+    """
+    return hmac.new(kek, salt, hashlib.sha256).digest()[:_NONCE_SIZE]
+
+
+def _envelope_encrypt(plaintext: bytes, kek: bytes) -> str:
+    """
+    Envelope encryption completo.
+    Retorna token base64url com version | enc_dek | nonce_data | ciphertext.
+    """
+    # 1. Gera DEK aleatória
+    dek = os.urandom(_DEK_SIZE)
+
+    # 2. Cifra a DEK com a KEK
+    dek_nonce = _derive_dek_nonce(kek)          # nonce determinístico para wrap da DEK
+    enc_dek   = _aes_gcm_encrypt(kek, dek, dek_nonce)   # 32 + 16 = 48 bytes
+    # Serializa enc_dek como nonce_dek | ciphertext_dek (inclui tag)
+    enc_dek_full = dek_nonce + enc_dek           # 12 + 48 = 60 bytes
+
+    # 3. Cifra o plaintext com a DEK
+    data_nonce  = os.urandom(_NONCE_SIZE)        # nonce aleatório para os dados
+    ciphertext  = _aes_gcm_encrypt(dek, plaintext, data_nonce)
+
+    # 4. Serializa: version | enc_dek_full | nonce_data | ciphertext
+    payload = _ENV_VERSION + enc_dek_full + data_nonce + ciphertext
+    return base64.urlsafe_b64encode(payload).decode()
+
+
+def _envelope_decrypt(token: str, kek: bytes) -> bytes:
+    """
+    Envelope decrypt. Levanta ValueError em qualquer falha.
+    """
+    from cryptography.exceptions import InvalidTag
+
+    try:
+        raw = base64.urlsafe_b64decode(token + "==")
+    except Exception:
+        raise ValueError("Token com formato inválido.")
+
+    min_size = 1 + _ENC_DEK_SIZE + _NONCE_SIZE + _TAG_SIZE + 1
+    if len(raw) < min_size:
+        raise ValueError(f"Token muito curto ({len(raw)} bytes, mínimo {min_size}).")
+
+    if raw[0:1] != _ENV_VERSION:
+        raise ValueError(f"Versão de token inesperada: {raw[0]:02x}")
+
+    offset = 1
+
+    # Extrai enc_dek_full (60 bytes: nonce_dek=12 + enc_dek=48)
+    enc_dek_full = raw[offset:offset + _ENC_DEK_SIZE]
+    offset += _ENC_DEK_SIZE
+    dek_nonce    = enc_dek_full[:_NONCE_SIZE]
+    enc_dek      = enc_dek_full[_NONCE_SIZE:]
+
+    # Decifra DEK com KEK
+    try:
+        dek = _aes_gcm_decrypt(kek, enc_dek, dek_nonce)
+    except InvalidTag:
+        raise ValueError("Falha ao decifrar DEK — KEK incorreta ou token adulterado.")
+    if len(dek) != _DEK_SIZE:
+        raise ValueError(f"DEK com tamanho inválido: {len(dek)} bytes.")
+
+    # Extrai nonce_data e ciphertext
+    data_nonce = raw[offset:offset + _NONCE_SIZE]
+    offset    += _NONCE_SIZE
+    ciphertext = raw[offset:]
+
+    # Decifra plaintext com DEK
+    try:
+        return _aes_gcm_decrypt(dek, ciphertext, data_nonce)
+    except InvalidTag:
+        raise ValueError("Falha ao decifrar dados — DEK incorreta ou ciphertext adulterado.")
+
+
+# ── Legado AES direto (v0x02) — mantido para descriptografar tokens antigos ──
+
+def _aes_decrypt_legacy(token: str, key: bytes) -> bytes:
+    """Descriptografa tokens AES-256-GCM direto (versão 0x02 legada)."""
+    from cryptography.exceptions import InvalidTag
+    try:
+        raw = base64.urlsafe_b64decode(token + "==")
+    except Exception:
+        raise ValueError("Token legado com formato inválido.")
+    if raw[0:1] != _AES_VERSION:
+        raise ValueError(f"Não é token AES legado: {raw[0]:02x}")
+    nonce      = raw[1:1 + _NONCE_SIZE]
+    ciphertext = raw[1 + _NONCE_SIZE:]
+    try:
+        return _aes_gcm_decrypt(key, ciphertext, nonce)
+    except InvalidTag:
+        raise ValueError("Falha de autenticação AES legado.")
+
+
+def _is_fernet_token(value: str) -> bool:
+    try:
+        return base64.urlsafe_b64decode(value + "==")[0:1] == b'\x80'
+    except Exception:
+        return False
+
+
+def _is_envelope_token(value: str) -> bool:
+    try:
+        return base64.urlsafe_b64decode(value + "==")[0:1] == _ENV_VERSION
+    except Exception:
+        return False
+
+
+def _is_aes_legacy_token(value: str) -> bool:
+    try:
+        return base64.urlsafe_b64decode(value + "==")[0:1] == _AES_VERSION
+    except Exception:
+        return False
+
+
+def _get_fernet_legacy():
+    """Carrega Fernet apenas para descriptografar tokens legados."""
+    from cryptography.fernet import Fernet
+    key = (
+        os.getenv("FERNET_KEY", "").strip() or
+        os.getenv("ENCRYPTION_KEY", "").strip()
+    )
+    if not key:
+        key_file = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            ".fernet_key"
+        )
+        if os.path.exists(key_file):
+            key = open(key_file, "rb").read().strip().decode()
+    if not key:
+        raise RuntimeError("Nenhuma chave Fernet legada disponível.")
+    return Fernet(key.encode() if isinstance(key, str) else key)
+
+
+# ── API pública ───────────────────────────────────────────────────────────────
 
 def encrypt_credential(plain_text: str) -> str:
+    """
+    Cifra credencial com Envelope Encryption (DEK + KEK AES-256-GCM).
+    Retorna token base64url versão 0x03.
+    """
     if not plain_text:
         return ""
-    f = _get_fernet()
-    return f.encrypt(plain_text.encode()).decode()
+    kek = _get_kek()
+    return _envelope_encrypt(plain_text.encode(), kek)
 
 
 def decrypt_credential(cipher_text: str) -> str:
+    """
+    Descriptografa credencial detectando a versão automaticamente:
+      0x03 → Envelope (DEK + KEK) — atual
+      0x02 → AES-256-GCM direto legado
+      0x80 → Fernet legado
+    Migração transparente — ao salvar novamente usa Envelope.
+    """
     if not cipher_text:
         return ""
     try:
-        f = _get_fernet()
-        return f.decrypt(cipher_text.encode()).decode()
+        kek = _get_kek()
+
+        if _is_envelope_token(cipher_text):
+            return _envelope_decrypt(cipher_text, kek).decode()
+
+        if _is_aes_legacy_token(cipher_text):
+            log.warning("[security] Token AES direto legado (v0x02) — re-salve as credenciais para migrar para Envelope.")
+            return _aes_decrypt_legacy(cipher_text, kek).decode()
+
+        if _is_fernet_token(cipher_text):
+            log.warning("[security] Token Fernet legado (v0x80) — re-salve as credenciais para migrar para Envelope.")
+            f = _get_fernet_legacy()
+            return f.decrypt(cipher_text.encode()).decode()
+
+        raise ValueError(f"Formato de token desconhecido.")
+
     except Exception as e:
         log.error("Falha ao descriptografar credencial: %s", e)
         return ""
 
 
 def is_encrypted(value: str) -> bool:
+    """Detecta se o valor já está cifrado (qualquer versão)."""
     if not value:
         return False
     try:
-        raw = base64.urlsafe_b64decode(value + "==")
-        return raw[:4] == b"\x80"
+        first = base64.urlsafe_b64decode(value + "==")[0:1]
+        return first in (_ENV_VERSION, _AES_VERSION, b'\x80')
+    except Exception:
+        return False
+
+
+def migrate_credential_if_needed(cipher_text: str) -> Optional[str]:
+    """
+    Re-cifra tokens legados (Fernet ou AES direto) para Envelope Encryption.
+    Retorna o novo token ou None se já estiver no formato atual ou falhar.
+    """
+    if not cipher_text or _is_envelope_token(cipher_text):
+        return None
+    try:
+        plain = decrypt_credential(cipher_text)
+        if plain:
+            new_token = encrypt_credential(plain)
+            log.info("[security] Credencial migrada para Envelope Encryption.")
+            return new_token
+    except Exception as e:
+        log.error("[security] Falha na migração de credencial: %s", e)
+    return None
+
+
+# ══════════════════════════════════════════════════════════════
+# 2. ARGON2id + PEPPER — hashing de senhas
+#
+# Por que Argon2id:
+#   • Memory-hard: exige grande quantidade de RAM, tornando ataques
+#     com GPU/ASIC economicamente inviáveis
+#   • Vencedor do Password Hashing Competition 2015
+#   • Recomendado pelo OWASP como primeira escolha (2024)
+#   • Argon2id combina proteção contra side-channel (Argon2i)
+#     e GPU attacks (Argon2d)
+#
+# Por que Pepper:
+#   • Segredo adicional no .env, nunca no banco
+#   • Mesmo com dump total do banco, sem o pepper os hashes são inúteis
+#   • Camada ortogonal ao salt (que é por-senha, no hash)
+# ══════════════════════════════════════════════════════════════
+
+def _get_pepper() -> str:
+    """Carrega o pepper do ambiente. Obrigatório em produção."""
+    pepper = os.getenv("PASSWORD_PEPPER", "").strip()
+    if not pepper:
+        log.warning(
+            "[security] PASSWORD_PEPPER não definido no .env. "
+            "Senhas ficam sem pepper — vulneráveis a ataques se o banco vazar. "
+            "Gere com: python -c \"import secrets; print(secrets.token_hex(64))\""
+        )
+    return pepper
+
+
+def get_password_hasher():
+    """
+    Retorna instância do PasswordHasher com parâmetros OWASP (2024):
+      time_cost=3     → 3 iterações
+      memory_cost=65536 → 64 MB RAM
+      parallelism=4   → 4 threads
+    """
+    try:
+        from argon2 import PasswordHasher
+        return PasswordHasher(
+            time_cost=3,
+            memory_cost=65536,  # 64 MB
+            parallelism=4,
+            hash_len=32,
+            salt_len=16,
+        )
+    except ImportError:
+        raise RuntimeError(
+            "argon2-cffi não instalado. Execute: pip install argon2-cffi"
+        )
+
+
+def hash_password(raw: str) -> str:
+    """Hash Argon2id + Pepper. Retorna string para armazenar no banco."""
+    pepper  = _get_pepper()
+    peppered = raw + pepper
+    ph = get_password_hasher()
+    return ph.hash(peppered)
+
+
+def verify_password(raw: str, hashed: str) -> bool:
+    """
+    Verifica senha contra hash Argon2id.
+    Detecta bcrypt legado automaticamente para migração transparente.
+    """
+    if not raw or not hashed:
+        return False
+
+    # Detecta hash bcrypt legado ($2b$ ou $2a$)
+    if hashed.startswith(("$2b$", "$2a$", "$2y$")):
+        return _verify_bcrypt_legacy(raw, hashed)
+
+    # Argon2id
+    pepper   = _get_pepper()
+    peppered = raw + pepper
+    try:
+        from argon2 import PasswordHasher
+        from argon2.exceptions import VerifyMismatchError, VerificationError, InvalidHashError
+        ph = get_password_hasher()
+        return ph.verify(hashed, peppered)
+    except Exception:
+        return False
+
+
+def _verify_bcrypt_legacy(raw: str, hashed: str) -> bool:
+    """Verifica hash bcrypt legado para migração transparente."""
+    try:
+        from flask_bcrypt import Bcrypt as _Bcrypt
+        _b = _Bcrypt()
+        return _b.check_password_hash(hashed, raw)
+    except Exception:
+        try:
+            import bcrypt
+            return bcrypt.checkpw(raw.encode(), hashed.encode())
+        except Exception:
+            return False
+
+
+def needs_rehash(hashed: str) -> bool:
+    """
+    Retorna True se o hash precisa ser atualizado (bcrypt legado ou
+    parâmetros Argon2id desatualizados).
+    """
+    if hashed.startswith(("$2b$", "$2a$", "$2y$")):
+        return True  # bcrypt legado — sempre migrar
+    try:
+        from argon2 import PasswordHasher
+        ph = get_password_hasher()
+        return ph.check_needs_rehash(hashed)
     except Exception:
         return False
 
 
 # ══════════════════════════════════════════════════════════════
-# 2. VALIDAÇÃO DE INPUT — endpoints /api/config e /api/credentials
+# 3. VALIDAÇÃO DE AMBIENTE NA INICIALIZAÇÃO
+# ══════════════════════════════════════════════════════════════
+
+def validate_security_config() -> list[str]:
+    """
+    Valida todas as variáveis de segurança obrigatórias.
+    Chame no startup do servidor e logue os warnings.
+    Retorna lista de problemas encontrados (vazia = tudo OK).
+    """
+    issues = []
+
+    # AES_KEY
+    aes_key = os.getenv("AES_KEY", "").strip()
+    if not aes_key:
+        issues.append("CRÍTICO: AES_KEY não definida. Credenciais de API não podem ser cifradas.")
+    elif len(aes_key) != 64:
+        issues.append(f"CRÍTICO: AES_KEY deve ter 64 chars hex (32 bytes). Atual: {len(aes_key)} chars.")
+
+    # PASSWORD_PEPPER
+    pepper = os.getenv("PASSWORD_PEPPER", "").strip()
+    if not pepper:
+        issues.append("ALTO: PASSWORD_PEPPER não definido. Senhas sem camada extra de proteção.")
+    elif len(pepper) < 32:
+        issues.append(f"ALTO: PASSWORD_PEPPER muito curto ({len(pepper)} chars). Mínimo recomendado: 64.")
+
+    # FLASK_SECRET_KEY
+    flask_key = os.getenv("FLASK_SECRET_KEY", "").strip()
+    if not flask_key:
+        issues.append("CRÍTICO: FLASK_SECRET_KEY não definida. Sessões podem ser forjadas.")
+    elif len(flask_key) < 32:
+        issues.append(f"CRÍTICO: FLASK_SECRET_KEY muito curta ({len(flask_key)} chars). Mínimo: 64.")
+
+    # FERNET_KEY legado (aviso se não presente — só necessário se houver tokens antigos)
+    fernet_key = os.getenv("FERNET_KEY", "").strip() or os.getenv("ENCRYPTION_KEY", "").strip()
+    if not fernet_key:
+        issues.append(
+            "INFO: FERNET_KEY/ENCRYPTION_KEY não definida. "
+            "Tokens Fernet legados não poderão ser descriptografados."
+        )
+
+    for issue in issues:
+        level = log.critical if "CRÍTICO" in issue else (log.warning if "ALTO" in issue else log.info)
+        level("[security] %s", issue)
+
+    # ── Isolamento entre segredos ──────────────────────────────────────────
+    # Cada chave protege uma camada diferente (cifra de credenciais, hash de
+    # senha, assinatura de sessão, tokens Fernet legados, super-admin). Reuso
+    # de valor entre elas anula o isolamento: comprometer uma comprometeria
+    # as demais. Checa todos os pares não vazios.
+    named_secrets = {
+        "AES_KEY":          aes_key,
+        "PASSWORD_PEPPER":  pepper,
+        "FLASK_SECRET_KEY": flask_key,
+        "FERNET_KEY/ENCRYPTION_KEY": fernet_key,
+        "ADMIN_MASTER_KEY": os.getenv("ADMIN_MASTER_KEY", "").strip(),
+    }
+    present = {k: v for k, v in named_secrets.items() if v}
+    names = list(present.keys())
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            if present[a] == present[b]:
+                reuse_issue = f"CRÍTICO: {a} e {b} têm o mesmo valor no .env. Gere segredos independentes para cada finalidade."
+                log.critical("[security] %s", reuse_issue)
+                issues.append(reuse_issue)
+
+    return issues
+
+
+# ══════════════════════════════════════════════════════════════
+# 4. VALIDAÇÃO DE INPUT — endpoints /api/config e /api/credentials
 # ══════════════════════════════════════════════════════════════
 
 CONFIG_RULES: dict[str, tuple[float, float, str]] = {
-    "stop_loss":           (0.005, 0.050, "Stop Loss entre 0.5% e 5%"),
-    "min_profit_to_trail": (0.005, 0.100, "Lucro mínimo para trail entre 0.5% e 10%"),
-    "trailing_stop":       (0.002, 0.050, "Trailing stop entre 0.2% e 5%"),
-    "tp_partial_pct":      (0.010, 0.200, "TP parcial entre 1% e 20%"),
-    "tp_partial_qty":      (0.100, 1.000, "Quantidade parcial entre 10% e 100%"),
-    "risk_per_trade":      (0.010, 0.990, "Risco por trade entre 1% e 99%"),
+    "stop_loss":             (0.005, 0.050, "Stop Loss entre 0.5% e 5%"),
+    "min_profit_to_trail":   (0.005, 0.100, "Lucro mínimo para trail entre 0.5% e 10%"),
+    "tp_partial_pct":        (0.010, 0.200, "TP parcial entre 1% e 20%"),
+    "tp_partial_qty":        (0.100, 1.000, "Quantidade parcial entre 10% e 100%"),
+    "risk_per_trade":        (0.010, 0.990, "Risco por trade entre 1% e 99%"),
+    "breakeven_trigger_pct": (0.003, 0.050, "Gatilho de breakeven entre 0.3% e 5%"),
 }
 
 
@@ -116,34 +519,18 @@ def validate_config(raw_data: dict) -> tuple[dict, list[str]]:
         raw = raw_data.get(key)
         if raw is None:
             continue
-
         try:
             value = float(raw)
         except (TypeError, ValueError):
             errors.append(f"'{key}' deve ser numérico.")
             continue
-
         if math.isnan(value) or math.isinf(value):
             errors.append(f"'{key}' com valor inválido (NaN/Inf).")
             continue
-
         if not (min_val <= value <= max_val):
             errors.append(f"{description}. Recebido: {value}")
             continue
-
         cleaned[key] = value
-
-    sl  = cleaned.get("stop_loss",           raw_data.get("stop_loss",           0.015))
-    mpt = cleaned.get("min_profit_to_trail", raw_data.get("min_profit_to_trail", 0.010))
-    try:
-        if float(mpt) < float(sl):
-            errors.append(
-                f"min_profit_to_trail ({float(mpt)*100:.1f}%) deve ser >= "
-                f"stop_loss ({float(sl)*100:.1f}%). "
-                "Você não pode ativar o trailing antes de cobrir o stop."
-            )
-    except Exception:
-        pass
 
     return cleaned, errors
 
@@ -167,14 +554,7 @@ def validate_credentials(raw_data: dict) -> tuple[dict, list[str]]:
 
 
 # ══════════════════════════════════════════════════════════════
-# 3. is_market_safe() — filtro de sanidade antes de qualquer trade
-#
-# REFATORAÇÕES v6.5:
-#   • Filtro de tendência reforçado: EMA20 < EMA50 bloqueia reversões
-#   • Filtro de exaustão: RSI deve ser < 45 para confirmar venda real
-#   • Logging detalhado de auditoria quando trade é bloqueado
-#   • Suporte a cooldown pós-STOP com score mínimo elevado (via parâmetro)
-#   • ATR máximo tornável configurável via config
+# 5. is_market_safe() — filtro de sanidade antes de qualquer trade
 # ══════════════════════════════════════════════════════════════
 
 def is_market_safe(
@@ -187,34 +567,10 @@ def is_market_safe(
 ) -> tuple[bool, str]:
     """
     Filtro de sanidade que roda ANTES de place_market_order no bot.
-
-    Parâmetros:
-        price               : preço atual do ativo
-        indicators          : dict com ema200, atr_pct, rsi, ema20, ema50
-        config              : dict com limites dinâmicos (opcional)
-        mode                : "REVERSAL" ou "PUMP" — PUMP bypassa filtros de RSI/EMA20
-        after_stop_cooldown : True se a última operação foi STOP no período de cooldown.
-                              Quando True, exige RSI ainda mais baixo (< 38) e
-                              avisa que o score_min foi elevado no bot.
-
-    Retorna:
-        (True,  "OK")                          → trade permitido
-        (False, "motivo legível pelo logger")  → trade bloqueado
-
-    NOTA: O log de auditoria detalhado (valores de EMA20/EMA50/RSI/ATR)
-    é produzido aqui e deve ser capturado pelo logger do bot com level WARNING.
-
-    Uso no bot_v6.py:
-        safe, reason = is_market_safe(price, raw_indicators,
-                                      mode=trade_mode,
-                                      after_stop_cooldown=_in_stop_cooldown(symbol))
-        if not safe:
-            logger.warning("🚫 %s bloqueado: %s", symbol, reason)
-            continue
+    (Lógica preservada integralmente da v6.5)
     """
     cfg = config or {}
 
-    # ── Snapshot dos indicadores para auditoria ────────────────────────────────
     ema200  = indicators.get("ema200")
     ema50   = indicators.get("ema50")
     ema20   = indicators.get("ema20")
@@ -222,7 +578,6 @@ def is_market_safe(
     rsi     = indicators.get("rsi")
 
     def _audit() -> str:
-        """Linha de auditoria padronizada para todos os bloqueios."""
         def _f(v, fmt): return format(v, fmt) if v is not None else "N/A"
         return (
             f"[AUDIT] EMA20={_f(ema20, '.2f')} "
@@ -233,24 +588,15 @@ def is_market_safe(
             f"mode={mode} cooldown_stop={after_stop_cooldown}"
         )
 
-    # ── 1. Validação básica dos dados ──────────────────────────────────────────
     if not price or price <= 0:
         return False, f"Preço inválido ou zero. {_audit()}"
 
-    # ── 2. Filtro de tendência: não compra abaixo da EMA200 ───────────────────
-
-
     if ema200 and price < ema200 * 0.995:
         if mode == "PUMP" and price > ema200 * 0.980:
-            pass # PUMP permite uma leve correção
+            pass
         else:
             return False, f"Preço (${price:.2f}) abaixo da EMA200 (${ema200:.2f}). {_audit()}"
 
-    # ── 3. Filtro de tendência de curto prazo: EMA20 < EMA50 ─────────────────
-    # NOVO v6.5: em reversões, não entramos se EMA20 ainda está abaixo da EMA50.
-    # Isso bloqueia entradas no meio de tendências de queda onde o score pode
-    # ser artificialmente alto por candles de alívio.
-    # PUMP bypassa este filtro (pode ocorrer mesmo com EMAs comprimidas).
     if mode == "REVERSAL" and ema20 and ema50:
         if ema20 < ema50:
             return False, (
@@ -258,12 +604,6 @@ def is_market_safe(
                 f"tendência de curto prazo ainda negativa. Reversão bloqueada. {_audit()}"
             )
 
-    # ── 4. Filtro de exaustão vendedora: RSI < 45 ────────────────────────────
-    # NOVO v6.5: reversões legítimas requerem que houve venda real antes.
-    # RSI >= 45 significa que o mercado não chegou a sobrevenda — risco de
-    # "bull trap" em continuação de queda.
-    # Em cooldown pós-STOP, exigimos RSI ainda mais baixo (< 38).
-    # PUMP bypassa este filtro.
     if mode == "REVERSAL" and rsi is not None:
         rsi_limit = float(cfg.get("rsi_reversal_limit", 38.0 if after_stop_cooldown else 45.0))
         if rsi >= rsi_limit:
@@ -273,9 +613,6 @@ def is_market_safe(
                 f"mercado sem exaustão vendedora suficiente. {_audit()}"
             )
 
-    # ── 5. Filtro de volatilidade excessiva ───────────────────────────────────
-    # ATR > 3% = mercado em pânico/ruído incontrolável (REVERSAL/BREAKOUT)
-    # PUMP permite até 5%: alta volatilidade é esperada e desejada no momentum
     atr_max = float(cfg.get("atr_max_pct", 5.0 if mode == "PUMP" else 3.0))
     if atr_pct and atr_pct > atr_max:
         return False, (
@@ -283,20 +620,12 @@ def is_market_safe(
             f"Risco de manipulação/ruído. {_audit()}"
         )
 
-    # ── 6. Filtro de RSI extremamente sobrecomprado ───────────────────────────
-    # Relevante principalmente para PUMP: RSI > 80 = topo iminente
     rsi_max = float(cfg.get("rsi_overbought_block", 80.0))
     if rsi and rsi > rsi_max:
         return False, (
             f"RSI={rsi:.1f} > {rsi_max:.0f}: sobrecomprado — risco de topo. {_audit()}"
         )
 
-    # ── 7. Filtro de compressão de EMAs (REMOVIDO da lógica geral) ───────────
-    # Este filtro foi incorporado no item 3 (EMA20 < EMA50) com lógica mais
-    # precisa. Mantemos apenas como reforço extra para PUMP mode:
-    # Filtro 7: para PUMP, só bloqueia se EMA20 estiver >3% abaixo da EMA50
-    # (alinhado com is_market_trending_up pump_mode=True no bot — que aceita
-    # momentum forte mesmo sem cruzamento de EMAs)
     if mode == "PUMP" and ema20 and ema50 and ema20 < ema50 * 0.970:
         return False, (
             f"EMA20 (${ema20:.2f}) >3% abaixo da EMA50 (${ema50:.2f}) "
@@ -307,7 +636,7 @@ def is_market_safe(
 
 
 # ══════════════════════════════════════════════════════════════
-# 4. HELPERS DE AMBIENTE
+# 6. HELPERS DE AMBIENTE
 # ══════════════════════════════════════════════════════════════
 
 def require_env(key: str) -> str:
@@ -328,41 +657,38 @@ def get_env(key: str, default: str = "") -> str:
 # TESTE LOCAL
 # ══════════════════════════════════════════════════════════════
 if __name__ == "__main__":
+    import sys
     logging.basicConfig(level=logging.DEBUG, format="%(levelname)s | %(message)s")
 
-    print("\n── Criptografia ─────────────────────────────")
+    # Simula variáveis de ambiente para teste
+    os.environ.setdefault("AES_KEY",          "a" * 64)  # 32 bytes hex fake
+    os.environ.setdefault("PASSWORD_PEPPER",  "b" * 128)
+    os.environ.setdefault("FLASK_SECRET_KEY", "c" * 64)
+
+    print("\n── Validação de configuração ─────────────────")
+    issues = validate_security_config()
+    print(f"Problemas encontrados: {len(issues)}")
+
+    print("\n── AES-256-GCM ───────────────────────────────")
     api_key = "minha-chave-super-secreta-da-coinex-12345"
     enc = encrypt_credential(api_key)
     dec = decrypt_credential(enc)
     print(f"Original : {api_key}")
-    print(f"Cifrado  : {enc[:40]}...")
+    print(f"Cifrado  : {enc[:50]}...")
     print(f"Decifrado: {dec}")
     print(f"Match    : {api_key == dec}")
-    print(f"Dupla enc evitada: {is_encrypted(enc)}")
+    print(f"is_encrypted: {is_encrypted(enc)}")
+    # Cifrar de novo gera ciphertext diferente (nonce aleatório) — comportamento correto
+    enc2 = encrypt_credential(api_key)
+    print(f"Novo encrypt diferente (nonce aleatório): {enc != enc2}")
 
-    print("\n── is_market_safe — testes v6.5 ─────────────")
+    print("\n── Argon2id + Pepper ─────────────────────────")
+    pw_hash = hash_password("minha_senha_segura")
+    print(f"Hash     : {pw_hash[:50]}...")
+    print(f"Verify OK: {verify_password('minha_senha_segura', pw_hash)}")
+    print(f"Verify NOK: {verify_password('senha_errada', pw_hash)}")
+    print(f"Needs rehash: {needs_rehash(pw_hash)}")
 
-    # Bloqueado: EMA200
-    s, r = is_market_safe(2100.0, {"ema200": 2200.0, "ema50": 2090.0, "ema20": 2080.0, "atr_pct": 1.2, "rsi": 38})
-    print(f"[EMA200]   safe={s} | {r[:70]}")
-
-    # Bloqueado: EMA20 < EMA50 em REVERSAL
-    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2090.0, "ema20": 2060.0, "atr_pct": 1.2, "rsi": 38}, mode="REVERSAL")
-    print(f"[EMA trend] safe={s} | {r[:70]}")
-
-    # Bloqueado: RSI muito alto para reversão
-    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2060.0, "ema20": 2070.0, "atr_pct": 1.2, "rsi": 50}, mode="REVERSAL")
-    print(f"[RSI 50]   safe={s} | {r[:70]}")
-
-    # Bloqueado: RSI alto em cooldown pós-STOP (exige < 38)
-    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2060.0, "ema20": 2070.0, "atr_pct": 1.2, "rsi": 41},
-                          mode="REVERSAL", after_stop_cooldown=True)
-    print(f"[RSI cooldown] safe={s} | {r[:70]}")
-
-    # Permitido: todas as condições OK
+    print("\n── is_market_safe ────────────────────────────")
     s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2060.0, "ema20": 2070.0, "atr_pct": 1.2, "rsi": 36}, mode="REVERSAL")
     print(f"[OK]       safe={s} | {r}")
-
-    # PUMP com EMAs comprimidas: permitido se ema20 não está 1.5% abaixo da ema50
-    s, r = is_market_safe(2100.0, {"ema200": 1900.0, "ema50": 2060.0, "ema20": 2058.0, "atr_pct": 1.2, "rsi": 60}, mode="PUMP")
-    print(f"[PUMP]     safe={s} | {r}")

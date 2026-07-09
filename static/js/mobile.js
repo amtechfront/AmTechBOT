@@ -24,7 +24,7 @@
     [
       ['mb-s_stop','mb-v_stop',v=>v+'%'],
       ['mb-s_trail_min','mb-v_trail_min',v=>v+'%'],
-      ['mb-s_trail_off','mb-v_trail_off',v=>v+'%'],
+      ['mb-s_breakeven','mb-v_breakeven',v=>v+'%'],
       ['mb-s_tp_pct','mb-v_tp_pct',v=>v+'%'],
       ['mb-s_tp_qty','mb-v_tp_qty',v=>v+'%'],
       ['mb-s_risk','mb-v_risk',v=>v+'%'],
@@ -38,7 +38,7 @@
   function initSaveConfig() {
     document.getElementById('mb-btnSaveConfig')?.addEventListener('click', () => {
       [['mb-s_stop','s_stop'],['mb-s_trail_min','s_trail_min'],
-       ['mb-s_trail_off','s_trail_off'],['mb-s_tp_pct','s_tp_pct'],
+       ['mb-s_breakeven','s_breakeven'],['mb-s_tp_pct','s_tp_pct'],
        ['mb-s_tp_qty','s_tp_qty'],['mb-s_risk','s_risk']].forEach(([ms,ds]) => {
         const mob = document.getElementById(ms);
         const dsk = document.getElementById(ds);
@@ -108,7 +108,7 @@
     const termSrc = el('terminalBody'); const termDst = el('mb-term-body');
     if (termSrc && termDst) termDst.innerHTML = termSrc.innerHTML;
     [['s_stop','mb-s_stop'],['s_trail_min','mb-s_trail_min'],
-     ['s_trail_off','mb-s_trail_off'],['s_tp_pct','mb-s_tp_pct'],
+     ['s_breakeven','mb-s_breakeven'],['s_tp_pct','mb-s_tp_pct'],
      ['s_tp_qty','mb-s_tp_qty'],['s_risk','mb-s_risk']].forEach(([ds,ms]) => {
       const dsk = el(ds); const mob = el(ms);
       if (dsk && mob && mob.value === mob.defaultValue) { mob.value=dsk.value; mob.dispatchEvent(new Event('input')); }

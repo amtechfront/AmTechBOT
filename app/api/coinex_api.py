@@ -149,6 +149,24 @@ def get_balance(api_key: str, api_secret: str, asset: str = "USDT") -> float:
 #   amount        : quantidade em base (ETH) para vendas a mercado
 # ══════════════════════════════════════════════════════════════
 
+# ══════════════════════════════════════════════════════════════
+# 🔒 WHITELIST DE MERCADO — proteção de última linha
+#
+# Mesmo que config.py restrinja SYMBOLS = ["ETHUSDT"], esta é a barreira
+# final antes do dinheiro sair de verdade: se por qualquer motivo (bug de
+# config, parâmetro injetado, rota futura, chamada indevida) uma ordem
+# chegar aqui com um mercado diferente de ETHUSDT, ela é bloqueada e
+# NUNCA enviada à exchange. Ajuste ALLOWED_MARKETS se o bot passar a
+# operar outros pares no futuro.
+# ══════════════════════════════════════════════════════════════
+ALLOWED_MARKETS = frozenset({"ETHUSDT"})
+
+
+class MarketNotAllowedError(Exception):
+    """Levantada quando uma ordem tenta operar um mercado fora do whitelist."""
+    pass
+
+
 def place_market_order(
     api_key: str,
     api_secret: str,
@@ -165,11 +183,20 @@ def place_market_order(
         market     : ex: "ETHUSDT"
         amount     : USDT a gastar (BUY) ou ETH a vender (SELL)
         side       : "buy" ou "sell"
-
-    Uso no bot:
-        resp = place_market_order(API_KEY, API_SECRET, symbol, notional, "buy")
-        resp = place_market_order(API_KEY, API_SECRET, symbol, qty, "sell")
     """
+    # ── Whitelist: bloqueia qualquer mercado fora da lista permitida ──────
+    market_norm = (market or "").strip().upper()
+    if market_norm not in ALLOWED_MARKETS:
+        logger.critical(
+            f"🚫 BLOQUEADO: tentativa de ordem em mercado NÃO permitido "
+            f"'{market}' (side={side}, amount={amount}). "
+            f"Permitidos: {sorted(ALLOWED_MARKETS)}. Ordem NÃO enviada à exchange."
+        )
+        raise MarketNotAllowedError(
+            f"Mercado '{market}' não está na whitelist {sorted(ALLOWED_MARKETS)}."
+        )
+    market = market_norm  # usa a forma normalizada (maiúscula) daqui pra frente
+
     path = "/v2/spot/order"
     url  = f"{BASE_URL_V2}/spot/order"
     side = side.lower()
@@ -178,30 +205,25 @@ def place_market_order(
         logger.error(f"place_market_order: lado inválido '{side}'. Use 'buy' ou 'sell'.")
         return None
 
-    # BUY a mercado: CoinEx v2 exige 'market_amount' (USDT a gastar)
-    # SELL a mercado: CoinEx v2 exige 'amount' (quantidade base a vender)
     if side == "buy":
+        # CORRIGIDO: Usa 'amount' + 'ccy' para compras a mercado
+        # amount = USDT a gastar, ccy = "USDT" indica a moeda do amount
         body = OrderedDict([
             ("market", market),
             ("market_type", "SPOT"),
             ("side", "buy"),
             ("type", "market"),
-            ("market_amount", str(round(float(amount), 2))),  # ← USDT que você quer gastar
-            ("ccy", "USDT"),  # ← Você paga em USDT
+            ("amount", f"{float(amount):.2f}"),  # ← USDT que você quer gastar (nunca notação científica)
+            ("ccy", "USDT"),                 # ← Você paga em USDT
         ])
     else:
-        # CORRIGIDO: 'amount' já é em moeda base (ETH) por padrão para SELL.
-        # O campo 'ccy' redefine em que moeda 'amount' está expresso — com
-        # ccy="USDT", a API interpretou amount=0.0244 como "0.0244 USDT",
-        # não "0.0244 ETH", disparando code=3127 "amount too small".
-        # Sem 'ccy', 'amount' é tratado como a moeda base do par (ETH),
-        # que é exatamente o comportamento desejado para a venda.
+        # SELL: amount = quantidade base (ETH) a vender
         body = OrderedDict([
             ("market", market),
             ("market_type", "SPOT"),
             ("side", "sell"),
             ("type", "market"),
-            ("amount", str(round(float(amount), 6))),  # ← ETH que você quer vender
+            ("amount", f"{round(float(amount), 6):.6f}"),  # ← ETH que você quer vender (nunca notação científica)
         ])
 
     headers  = _get_headers(api_key, api_secret, "POST", path, body=body)
@@ -220,7 +242,6 @@ def place_market_order(
     except Exception as e:
         logger.error(f"place_market_order {market} {side}: {e} | body={body_str}")
         return None
-
 
 # ══════════════════════════════════════════════════════════════
 # CANCELAR ORDENS (v2)
@@ -358,8 +379,8 @@ def fetch_market_intelligence(market: str = "ETHUSDT") -> dict:
         "trend": "N/A", "volume_ratio": 0, "momentum": "N/A",
     }
     try:
-        url      = f"https://api.coinex.com/v2/spot/ticker?market={market}"
-        response = requests.get(url, timeout=5)
+        url      = "https://api.coinex.com/v2/spot/ticker"
+        response = requests.get(url, params={"market": market}, timeout=5)
         raw_data = response.json()
         ticker   = raw_data["data"][0]
 
