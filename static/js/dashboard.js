@@ -13,6 +13,7 @@ window.chartType         = window.chartType     || 'candle'; // 'candle' | 'line
 window.tp1Line           = null;
 window.tp2Line           = null;
 window.stopLine          = null;
+window.breakevenLine     = null;
 window.activeTradeLevels = null;
 
 let modalJaExibido = false;
@@ -49,32 +50,96 @@ function renderMarketBar(mi) {
         const el = document.getElementById(id);
         if (el) el.textContent = (val != null && val !== "") ? val : "--";
     };
-    set("orderbookPressure", mi.buy_pressure  != null ? `${mi.buy_pressure}%`                               : null);
+    set("orderbookPressure", mi.buy_pressure  != null ? `${mi.buy_pressure}%`                        : null);
     set("fearGreed",         mi.fear_greed);
     set("whaleActivity",     mi.whale_activity);
     set("trendStatus",       mi.trend);
-    set("volumeRatio",       mi.volume_ratio  != null ? `${parseFloat(mi.volume_ratio).toFixed(2)}x`        : null);
+    set("volumeRatio",       mi.volume_ratio  != null ? `${parseFloat(mi.volume_ratio).toFixed(2)}x` : null);
     set("momentumStatus",    mi.momentum);
+
+    // ── Gauges ───────────────────────────────────────────────────────────────
+    function _pctToColor(pct) {
+        pct = Math.max(0, Math.min(100, pct));
+        if (pct <= 33)  return `rgb(255,${Math.round(pct/33*180)},40)`;
+        if (pct <= 66)  return `rgb(${Math.round(255-(pct-33)/33*215)},${Math.round(180+(pct-33)/33*55)},40)`;
+        return `rgb(40,${Math.round(210+(pct-66)/34*45)},${Math.round(40+(pct-66)/34*80)})`;
+    }
+
+    function setGauge(needleId, arcId, pct) {
+        pct = Math.max(0, Math.min(100, pct));
+        const color  = _pctToColor(pct);
+        const needle = document.getElementById(needleId);
+        const arc    = document.getElementById(arcId);
+        const pivot  = document.getElementById(needleId.replace('Needle','Pivot'));
+        if (needle) {
+            const deg = -90 + pct * 1.8;
+            needle.setAttribute('transform', `rotate(${deg},50,55)`);
+            needle.setAttribute('stroke', color);
+            needle.style.filter = `drop-shadow(0 0 4px ${color})`;
+        }
+        if (pivot) {
+            pivot.setAttribute('fill', color);
+            pivot.style.filter = `drop-shadow(0 0 5px ${color})`;
+        }
+        if (arc) {
+            arc.style.strokeDashoffset = String(126 - (126 * pct / 100));
+        }
+    }
+
+    function _lookup(map, raw, fallback) {
+        if (raw == null) return fallback;
+        const n = parseFloat(raw);
+        if (!isNaN(n)) return n;
+        const key = String(raw).trim().toLowerCase();
+        return map[key] ?? fallback;
+    }
+
+    // BUY PRESSURE — 0-100 direto
+    if (mi.buy_pressure != null)
+        setGauge('gaugePressureNeedle','gaugePressureArc', parseFloat(mi.buy_pressure));
+
+    // FEAR/GREED
+    const fgMap = {'extreme fear':5,'fear':20,'neutral':50,'greed':80,'extreme greed':95};
+    setGauge('gaugeFearNeedle','gaugeFearArc', _lookup(fgMap, mi.fear_greed, 50));
+
+    // WHALE ACTIVITY
+    const waMap = {'low':10,'normal':40,'moderate':50,'high':75,'very high':90,'extreme':100};
+    setGauge('gaugeWhaleNeedle','gaugeWhaleArc', _lookup(waMap, mi.whale_activity, 40));
+
+    // TREND
+    const trMap = {'bearish':5,'slightly bearish':25,'neutral':50,'slightly bullish':75,'bullish':95};
+    setGauge('gaugeTrendNeedle','gaugeTrendArc', _lookup(trMap, mi.trend, 50));
+
+    // VOL RATIO — escala log: 1x=33%, 3x=66%, 10x+=100%
+    if (mi.volume_ratio != null) {
+        const vr  = parseFloat(mi.volume_ratio);
+        const pct = vr <= 1   ? (vr * 33)
+                  : vr <= 3   ? (33 + (vr-1)/2 * 33)
+                  : vr <= 10  ? (66 + (vr-3)/7 * 34)
+                  : 100;
+        setGauge('gaugeVolNeedle','gaugeVolArc', pct);
+    }
+
+    // MOMENTUM
+    const moMap = {'weak':10,'low':25,'moderate':50,'normal':50,'strong':75,'very strong':90,'extreme':100};
+    setGauge('gaugeMomNeedle','gaugeMomArc', _lookup(moMap, mi.momentum, 50));
 }
 
 // ============================================================================
-// NAVEGAÇÃO POR ABAS
+// NAVEGAÇÃO POR ABAS — proxy para _glitchSwitch (definido no DOMContentLoaded)
 // ============================================================================
 function switchTab(event, tabId) {
+    if (typeof window._switchToTab === 'function') {
+        window._switchToTab(tabId);
+        return;
+    }
+    // fallback direto se glitch ainda não inicializou
     document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active-content'));
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.seg-btn').forEach(b => {
+        b.classList.toggle('active', b.getAttribute('data-tab') === tabId);
+    });
     const targetTab = document.getElementById(tabId);
-    if (targetTab) {
-        targetTab.classList.add('active-content');
-        event.currentTarget.classList.add('active');
-    }
-    if (tabId === 'tab-dashboard') {
-        const chartEl = document.getElementById('tvChart');
-        if (chartEl && window.chartInstance && typeof window.chartInstance.applyOptions === 'function') {
-            try { window.chartInstance.applyOptions({ width: chartEl.clientWidth, height: chartEl.clientHeight }); }
-            catch (e) { console.warn("Erro ao ajustar gráfico:", e); }
-        }
-    }
+    if (targetTab) targetTab.classList.add('active-content');
     if (tabId === 'tab-history') {
         setTimeout(() => buildPnlChart(window._lastHistory || []), 60);
     }
@@ -252,11 +317,12 @@ function buildMarkers(history, candleData) {
 function clearTradeLevels() {
     if (!window.candleSeries) return;
     try {
-        if (window.tp1Line)  window.candleSeries.removePriceLine(window.tp1Line);
-        if (window.tp2Line)  window.candleSeries.removePriceLine(window.tp2Line);
-        if (window.stopLine) window.candleSeries.removePriceLine(window.stopLine);
+        if (window.tp1Line)       window.candleSeries.removePriceLine(window.tp1Line);
+        if (window.tp2Line)       window.candleSeries.removePriceLine(window.tp2Line);
+        if (window.stopLine)      window.candleSeries.removePriceLine(window.stopLine);
+        if (window.breakevenLine) window.candleSeries.removePriceLine(window.breakevenLine);
     } catch (e) {}
-    window.tp1Line = window.tp2Line = window.stopLine = null;
+    window.tp1Line = window.tp2Line = window.stopLine = window.breakevenLine = null;
 }
 
 function drawTradeLevels() {
@@ -272,6 +338,12 @@ function drawTradeLevels() {
     window.stopLine = window.candleSeries.createPriceLine({
         price: lv.stop, title: 'STOP', lineWidth: 1, color: 'rgba(255,62,108,0.7)', axisLabelVisible: true,
     });
+    if (lv.breakeven) {
+        window.breakevenLine = window.candleSeries.createPriceLine({
+            price: lv.breakeven, title: 'BREAKEVEN', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed,
+            color: 'rgba(255,180,0,0.8)', axisLabelVisible: true,
+        });
+    }
 }
 
 function updateChart(data, history) {
@@ -435,6 +507,10 @@ const CMD_PHRASES = {
     STANDBY:  '😴 Aguardando oportunidade...',
 };
 
+// Com posição aberta, os modos de ENTRADA (PUMP/REVERSAL/STANDBY) não fazem
+// mais sentido — o Comandante passa a vigiar a SAÍDA (stop/trailing/breakeven).
+const CMD_MONITORING_PHRASE = '🎯 Em posição — monitorando saída...';
+
 // Gradiente da íris: vermelho (0) → amarelo (50) → verde (100), em HSL.
 // Saturação e luminosidade sobem com a confiança para reforçar o efeito
 // de "intensidade" pedido — confiança baixa fica mais escura/dessaturada,
@@ -448,17 +524,19 @@ function confToIrisColor(conf) {
 }
 
 let _lastCmdMode = null;
+let _lastHasPosition = null;
 
-function updateCommanderAvatar(cmdMode, cmdConf) {
+function updateCommanderAvatar(cmdMode, cmdConf, hasPosition) {
     const mode  = CMD_COLORS[cmdMode] ? cmdMode : 'STANDBY';
-    const color = CMD_COLORS[mode];
+    const color = hasPosition ? '#00d4ff' : CMD_COLORS[mode];
     const conf  = Math.max(0, Math.min(100, cmdConf ?? 0));
 
     const card = document.getElementById('cmdEyeSvg')?.closest('.card');
     if (card) card.style.setProperty('--cmd-color', color);
 
-    // Íris: cor própria por confiança (não usa var(--cmd-color), que é
-    // compartilhada com triângulo/órbitas/glow — esses continuam na cor do modo)
+    // Íris: cor própria por confiança (não usa var(--cmd-color), que fica só
+    // no triângulo e nos glows — os arcos agora giram em RGB via CSS, sem
+    // relação com score ou modo)
     const irisColor = confToIrisColor(conf);
     const irisEl = document.getElementById('cmdEyeIris');
     if (irisEl) {
@@ -481,16 +559,17 @@ function updateCommanderAvatar(cmdMode, cmdConf) {
     }
 
     const modeLabel = document.getElementById('cmdModeLabel');
-    if (modeLabel) modeLabel.textContent = mode;
+    if (modeLabel) modeLabel.textContent = hasPosition ? 'MONITOR' : mode;
 
     const confVal = document.getElementById('cmdConfVal');
     if (confVal) confVal.textContent = Math.round(conf);
 
     const phraseEl = document.getElementById('cmdEyePhrase');
-    if (phraseEl) phraseEl.textContent = CMD_PHRASES[mode];
+    if (phraseEl) phraseEl.textContent = hasPosition ? CMD_MONITORING_PHRASE : CMD_PHRASES[mode];
 
-    // Efeito glitch na troca de modo — só dispara quando o modo realmente muda
-    if (_lastCmdMode !== null && _lastCmdMode !== mode) {
+    // Efeito glitch na troca de modo — dispara ao mudar de modo OU ao
+    // entrar/sair do estado "em posição" (que também muda cor/frase/label)
+    if (_lastCmdMode !== null && (_lastCmdMode !== mode || _lastHasPosition !== hasPosition)) {
         const svg = document.getElementById('cmdEyeSvg');
         if (svg) {
             svg.style.animation = 'none';
@@ -498,6 +577,7 @@ function updateCommanderAvatar(cmdMode, cmdConf) {
         }
     }
     _lastCmdMode = mode;
+    _lastHasPosition = hasPosition;
 }
 
 if (!document.getElementById('cmdGlitchStyle')) {
@@ -630,10 +710,14 @@ function updateUI(data) {
     const firstPos  = Object.values(positions)[0];
 
     if (firstPos) {
+        // Gatilho de breakeven vem do slider de Config (já sincronizado com o
+        // valor real salvo no backend via loadConfig() no boot da página).
+        const breakevenPct = parseFloat(document.getElementById('s_breakeven')?.value || '0.9') / 100;
         window.activeTradeLevels = {
-            tp1:  firstPos.buy_price * 1.01,
-            tp2:  firstPos.buy_price * 1.02,
-            stop: firstPos.stop_price,
+            tp1:       firstPos.buy_price * 1.01,
+            tp2:       firstPos.buy_price * 1.02,
+            stop:      firstPos.stop_price,
+            breakeven: firstPos.buy_price * (1 + breakevenPct),
         };
     } else {
         window.activeTradeLevels = null;
@@ -720,24 +804,26 @@ function updateUI(data) {
     const cmd       = data.comandante || {};
     const cmdMode   = cmd.mode   || '—';
     const cmdConf   = cmd.conf   || 0;
-    const cmdScores = cmd.scores || { PUMP: 0, REVERSAL: 0, BREAKOUT: 0 };
+    const cmdScores = cmd.scores || { PUMP: 0, REVERSAL: 0 };
 
     // Painel do Comandante (canto inferior esquerdo)
+    const hasPosition = posKeys.length > 0;
     const cmdModeEl = document.getElementById('comandanteMode');
     const cmdDescEl = document.getElementById('comandanteDesc');
-    if (cmdModeEl) cmdModeEl.textContent = cmdMode;
+    if (cmdModeEl) cmdModeEl.textContent = hasPosition ? 'MONITORANDO' : cmdMode;
     if (cmdDescEl) {
         const modeDescs = {
             'PUMP':     'uptrend confirmado em 1h e 15m',
             'REVERSAL': 'macro negativa + exaustão vendedora',
-            'BREAKOUT': 'aguardando rompimento de resistência',
             'STANDBY':  'lateralização — capital preservado',
         };
-        cmdDescEl.textContent = modeDescs[cmdMode] || 'aguardando dados...';
+        cmdDescEl.textContent = hasPosition
+            ? 'posição aberta — acompanhando stop, trailing e breakeven'
+            : (modeDescs[cmdMode] || 'aguardando dados...');
     }
 
     // Avatar do Comandante — modo, confiança, frase (sem indicadores técnicos)
-    updateCommanderAvatar(cmdMode, cmdConf);
+    updateCommanderAvatar(cmdMode, cmdConf, hasPosition);
 
     // Score principal = confiança do modo ativo
     const scoreEl = document.getElementById('scoreNum');
@@ -760,27 +846,29 @@ function updateUI(data) {
         const modeLabels = {
             'PUMP':     'UPTREND CONFIRMADO EM 1H E 15M',
             'REVERSAL': 'CORREÇÃO — EXAUSTÃO VENDEDORA',
-            'BREAKOUT': 'AGUARDANDO ROMPIMENTO',
             'STANDBY':  'LATERALIZAÇÃO — CAPITAL PRESERVADO',
         };
-        scoreModeEl.textContent = modeLabels[cmdMode] || 'CONFIANÇA DO MODO ATIVO';
+        scoreModeEl.textContent = hasPosition
+            ? 'MONITORANDO POSIÇÃO ABERTA'
+            : (modeLabels[cmdMode] || 'CONFIANÇA DO MODO ATIVO');
     }
 
     // Mini scores — destaca o modo ativo, mantém os outros visíveis porém apagados
-    const modeColors = { PUMP: 'var(--cyan)', REVERSAL: '#b060ff', BREAKOUT: 'var(--yellow)' };
-    [['PUMP','miniPump'], ['REVERSAL','miniRev'], ['BREAKOUT','miniBo']].forEach(([m, cardId]) => {
+    const modeColors = { PUMP: 'var(--cyan)', REVERSAL: '#b060ff', STANDBY: '#666' };
+    [['PUMP','miniPump'], ['REVERSAL','miniRev'], ['STANDBY','miniStandby']].forEach(([m, cardId]) => {
         const card    = document.getElementById(cardId);
         const valEl   = document.getElementById(cardId + 'Val');
-        const score   = cmdScores[m] || 0;
         const isActive = m === cmdMode;
+        // STANDBY não tem score numérico — mostra ativo/inativo
+        const score   = m === 'STANDBY' ? (isActive ? 100 : 0) : (cmdScores[m] || 0);
         if (card) {
             card.style.borderColor = isActive ? modeColors[m] : 'rgba(0,245,255,.12)';
             card.style.background  = isActive ? 'rgba(0,0,0,.4)' : 'transparent';
             card.style.boxShadow   = isActive ? `0 0 8px ${modeColors[m]}40` : 'none';
         }
         if (valEl) {
-            valEl.textContent = score.toFixed(0);
-            valEl.style.color = isActive ? modeColors[m] : 'var(--text2)';
+            valEl.textContent  = m === 'STANDBY' ? (isActive ? 'ON' : '—') : score.toFixed(0);
+            valEl.style.color  = isActive ? modeColors[m] : 'var(--text2)';
             valEl.style.fontWeight = isActive ? '900' : '700';
         }
     });
@@ -957,7 +1045,13 @@ async function fetchState() {
         if (state.api_configured === false) {
             const tabApi = document.getElementById('tab-api');
             if (tabApi && !tabApi.classList.contains('active-content')) {
-                switchTab({ currentTarget: document.querySelector('.tab-btn') }, 'tab-api');
+                _glitchSwitch('tab-api');
+                // Highlight visual no botão da nav para reforçar o motivo do redirect
+                const navBtn = document.querySelector('.seg-btn[data-tab="tab-api"]');
+                if (navBtn) {
+                    navBtn.style.animation = 'pulseWarn 1.5s ease-in-out 3';
+                    setTimeout(() => { navBtn.style.animation = ''; }, 4500);
+                }
             }
 
             const jaFoiAvisado = sessionStorage.getItem('api_aviso_exibido');
@@ -1149,7 +1243,36 @@ async function loadApiCredentials() {
         const totpRowMb = document.getElementById('mb-apiTotpRow');
         if (totpRow)   totpRow.style.display   = data.has_2fa ? 'block' : 'none';
         if (totpRowMb) totpRowMb.style.display = data.has_2fa ? 'block' : 'none';
+
+        if (data.has_api_key) loadCredentialRotationStatus();
     } catch(e) { console.warn('Nenhuma chave configurada ainda.'); }
+}
+
+// ── Aviso de rotação de credenciais (60+ dias sem atualizar) ───────────────
+async function loadCredentialRotationStatus() {
+    try {
+        const res  = await fetch(`${API}/api/credentials/age`);
+        const data = await res.json();
+        renderCredentialRotationWarning(data);
+    } catch(e) { console.warn('Não foi possível checar idade das credenciais.'); }
+}
+
+function renderCredentialRotationWarning(data) {
+    const banners = [
+        document.getElementById('apiRotationWarning'),
+        document.getElementById('mb-apiRotationWarning'),
+    ].filter(Boolean);
+    if (!banners.length) return;
+
+    if (!data || !data.has_api_key || !data.rotation_due) {
+        banners.forEach(b => b.style.display = 'none');
+        return;
+    }
+
+    const days = data.days_since_rotation;
+    const msg  = `⚠️ Suas chaves de API não são atualizadas há ${days} dias. Por segurança, recomendamos rotacioná-las (limite: ${data.warn_days} dias).`;
+
+    banners.forEach(b => { b.textContent = msg; b.style.display = 'block'; });
 }
 
 // ============================================================================
@@ -1158,7 +1281,7 @@ async function loadApiCredentials() {
 const sliderMap = {
     stop:      { id: 'v_stop',      suffix: '%' },
     trail_min: { id: 'v_trail_min', suffix: '%' },
-    trail_off: { id: 'v_trail_off', suffix: '%' },
+    breakeven: { id: 'v_breakeven', suffix: '%' },
     tp_pct:    { id: 'v_tp_pct',    suffix: '%' },
     tp_qty:    { id: 'v_tp_qty',    suffix: '%' },
     risk:      { id: 'v_risk',      suffix: '%' },
@@ -1179,12 +1302,12 @@ function syncSlider(key, value) {
 async function saveConfig() {
     const g = id => document.getElementById(id);
     const cfg = {
-        stop_loss:           parseFloat(g('s_stop')?.value)      / 100,
-        min_profit_to_trail: parseFloat(g('s_trail_min')?.value) / 100,
-        trailing_stop:       parseFloat(g('s_trail_off')?.value) / 100,
-        tp_partial_pct:      parseFloat(g('s_tp_pct')?.value)    / 100,
-        tp_partial_qty:      parseFloat(g('s_tp_qty')?.value)    / 100,
-        risk_per_trade:      parseFloat(g('s_risk')?.value)      / 100,
+        stop_loss:             parseFloat(g('s_stop')?.value)      / 100,
+        min_profit_to_trail:   parseFloat(g('s_trail_min')?.value) / 100,
+        breakeven_trigger_pct: parseFloat(g('s_breakeven')?.value) / 100,
+        tp_partial_pct:        parseFloat(g('s_tp_pct')?.value)    / 100,
+        tp_partial_qty:        parseFloat(g('s_tp_qty')?.value)    / 100,
+        risk_per_trade:        parseFloat(g('s_risk')?.value)      / 100,
     };
     try {
         const csrf = document.getElementById('csrf_token')?.value || '';
@@ -1202,8 +1325,11 @@ async function saveConfig() {
                 setTimeout(() => saved.style.display = 'none', 3000); 
             }
         } else {
-            // Caso o servidor retorne erro (ex: validação)
-            showFeedback("Erro ao Salvar", data.message || "Erro desconhecido", "var(--red)");
+            // Backend retorna erros de validação em `errors` (lista), ex:
+            // "Stop Loss entre 0.5% e 5%. Recebido: 1.5" ou a regra de
+            // trailing >= stop_loss. Antes isso caía sempre em "Erro desconhecido".
+            const detail = Array.isArray(data.errors) ? data.errors.join(' • ') : (data.error || data.message);
+            showFeedback("Erro ao Salvar", detail || "Erro desconhecido", "var(--red)");
         }
     } catch(e) { 
         // Caso a rede falhe ou o servidor caia
@@ -1216,12 +1342,12 @@ async function loadConfig() {
         const cfg = await res.json();
         if (!cfg || !Object.keys(cfg).length) return;
         [
-            { key: 'stop_loss',           slider: 's_stop',      label: 'v_stop',      mult: 100, dec: 1 },
-            { key: 'min_profit_to_trail', slider: 's_trail_min', label: 'v_trail_min', mult: 100, dec: 1 },
-            { key: 'trailing_stop',       slider: 's_trail_off', label: 'v_trail_off', mult: 100, dec: 1 },
-            { key: 'tp_partial_pct',      slider: 's_tp_pct',    label: 'v_tp_pct',    mult: 100, dec: 1 },
-            { key: 'tp_partial_qty',      slider: 's_tp_qty',    label: 'v_tp_qty',    mult: 100, dec: 0 },
-            { key: 'risk_per_trade',      slider: 's_risk',      label: 'v_risk',      mult: 100, dec: 0 },
+            { key: 'stop_loss',             slider: 's_stop',      label: 'v_stop',      mult: 100, dec: 1 },
+            { key: 'min_profit_to_trail',   slider: 's_trail_min', label: 'v_trail_min', mult: 100, dec: 1 },
+            { key: 'breakeven_trigger_pct', slider: 's_breakeven', label: 'v_breakeven', mult: 100, dec: 1 },
+            { key: 'tp_partial_pct',        slider: 's_tp_pct',    label: 'v_tp_pct',    mult: 100, dec: 1 },
+            { key: 'tp_partial_qty',        slider: 's_tp_qty',    label: 'v_tp_qty',    mult: 100, dec: 0 },
+            { key: 'risk_per_trade',        slider: 's_risk',      label: 'v_risk',      mult: 100, dec: 0 },
         ].forEach(({ key, slider, label, mult, dec }) => {
             if (cfg[key] == null) return;
             const val  = cfg[key] * mult;
@@ -1380,23 +1506,50 @@ async function fetchLogs() {
 document.addEventListener('DOMContentLoaded', () => {
     console.log("AmtechBot carregando...");
 
-    // ── Abas ─────────────────────────────────────────────────────────────────
-    const nav = document.getElementById('tabsNav');
-    if (nav) {
-        nav.addEventListener('click', (event) => {
-            const btn = event.target.closest('.tab-btn');
-            if (!btn) return;
-            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            const targetId = btn.getAttribute('data-tab');
-            document.querySelectorAll('.tab-content').forEach(content => {
-                content.style.display = content.id === targetId ? 'block' : 'none';
-            });
-            if (targetId === 'tab-history' && window._lastHistory) {
-                buildPnlChart(window._lastHistory);
-            }
+    // ── Segmented nav + glitch transition ────────────────────────────────────
+    const GLITCH_DURATION = 450; // ms — deve bater com animation duration no CSS
+
+    function _glitchSwitch(targetId) {
+        const wrap    = document.getElementById('tabContentWrap');
+        const current = document.querySelector('.tab-content.active-content');
+        const next    = document.getElementById(targetId);
+        if (!next || next === current) return;
+
+        // 1. Atualiza botões
+        document.querySelectorAll('.seg-btn').forEach(b => {
+            b.classList.toggle('active', b.getAttribute('data-tab') === targetId);
+            b.setAttribute('aria-selected', b.getAttribute('data-tab') === targetId);
         });
+
+        // 2. Dispara glitch no wrapper
+        wrap.classList.add('glitching');
+
+        // 3. No meio do glitch, troca o conteúdo
+        setTimeout(() => {
+            if (current) current.classList.remove('active-content');
+            next.classList.add('active-content', 'glitch-in');
+            // remove glitch-in após animação
+            setTimeout(() => next.classList.remove('glitch-in'), 400);
+        }, GLITCH_DURATION * 0.45);
+
+        // 4. Remove a classe glitching após terminar
+        setTimeout(() => wrap.classList.remove('glitching'), GLITCH_DURATION);
+
+        // 5. Reconstrói o gráfico de histórico se necessário
+        if (targetId === 'tab-history' && window._lastHistory) {
+            setTimeout(() => buildPnlChart(window._lastHistory), GLITCH_DURATION + 50);
+        }
     }
+
+    // Listener no nav segmentado
+    document.querySelector('.seg-nav')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn) return;
+        _glitchSwitch(btn.getAttribute('data-tab'));
+    });
+
+    // Mantém compatibilidade com chamadas internas via tab-btn selector
+    window._switchToTab = _glitchSwitch;
 
     // ── API Credentials ───────────────────────────────────────────────────────
     document.getElementById('btnSalvarApi')?.addEventListener('click', saveAPICredentials);
@@ -1406,7 +1559,7 @@ document.addEventListener('DOMContentLoaded', () => {
     [
         { slider: 's_stop',      key: 'stop'      },
         { slider: 's_trail_min', key: 'trail_min' },
-        { slider: 's_trail_off', key: 'trail_off' },
+        { slider: 's_breakeven', key: 'breakeven' },
         { slider: 's_tp_pct',    key: 'tp_pct'    },
         { slider: 's_tp_qty',    key: 'tp_qty'    },
         { slider: 's_risk',      key: 'risk'      },
@@ -1480,6 +1633,171 @@ document.addEventListener('DOMContentLoaded', () => {
         window.location.href = '/auth/logout';
     });
 
+    // ── Drag & Drop — cards das colunas com persistência localStorage ────────
+    (function initDragCards() {
+        const _userEl = document.getElementById('headerUsername');
+        const _user = (_userEl?.textContent || 'default').trim().toLowerCase().replace(/\W/g,'_');
+        const STORAGE_KEY = `amtech_card_order_v2_${_user}`;
+
+        // Limpa versão antiga do localStorage que pode ter o botStatsCard salvo na coluna
+        localStorage.removeItem(`amtech_card_order_v1_${_user}`);
+        localStorage.removeItem(`amtech_card_order_v1_default`);
+
+        // Encontra todos os containers de cards (col esquerda + col direita)
+        const containers = {
+            left:  document.getElementById('colLeft'),
+            right: document.getElementById('colRight'),
+        };
+
+        if (!containers.left) return;
+
+        let dragSrc  = null;
+        let dragSrcContainer = null;
+        let placeholder = null;
+
+        function getCards(container) {
+            return [...container.querySelectorAll(':scope > .draggable-card:not(#botStatsCard)')];
+        }
+
+        function saveLayout() {
+            const layout = {};
+            Object.entries(containers).forEach(([key, container]) => {
+                if (!container) return;
+                layout[key] = getCards(container)
+                    .filter(c => c.id !== 'botStatsCard')
+                    .map(c => c.id || c.dataset.cardId || '');
+            });
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
+        }
+
+        function restoreLayout() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+                Object.entries(saved).forEach(([key, ids]) => {
+                    const container = containers[key];
+                    if (!container || !ids.length) return;
+                    ids.filter(id => id && id !== 'botStatsCard').forEach(id => {
+                        const card = document.getElementById(id);
+                        if (card) container.appendChild(card);
+                    });
+                });
+            } catch(e) {}
+        }
+
+        function makePlaceholder(ref) {
+            const ph = document.createElement('div');
+            ph.className = 'drag-placeholder';
+            ph.style.cssText = `height:${ref.offsetHeight}px;border:2px dashed rgba(0,245,255,.3);border-radius:6px;background:rgba(0,245,255,.04);margin-bottom:8px;transition:height .15s;`;
+            return ph;
+        }
+
+        function onDragStart(e) {
+            dragSrc = e.currentTarget.closest('.draggable-card');
+            if (!dragSrc) return;
+            dragSrcContainer = dragSrc.parentElement;
+            placeholder = makePlaceholder(dragSrc);
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', dragSrc.id || '');
+            setTimeout(() => { dragSrc.style.opacity = '0.3'; }, 0);
+        }
+
+        function onDragEnd() {
+            if (dragSrc) dragSrc.style.opacity = '';
+            if (placeholder && placeholder.parentElement) placeholder.parentElement.removeChild(placeholder);
+            dragSrc = null;
+            placeholder = null;
+            saveLayout();
+        }
+
+        function onDragOver(e) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            const container = e.currentTarget;
+            const afterEl = getDragAfterElement(container, e.clientY);
+            if (placeholder) {
+                if (afterEl == null) container.appendChild(placeholder);
+                else container.insertBefore(placeholder, afterEl);
+            }
+        }
+
+        function onDrop(e) {
+            e.preventDefault();
+            if (!dragSrc || !placeholder || !placeholder.parentElement) return;
+            placeholder.parentElement.insertBefore(dragSrc, placeholder);
+        }
+
+        function getDragAfterElement(container, y) {
+            const els = [...container.querySelectorAll('.draggable-card:not([style*="opacity: 0.3"])')];
+            return els.reduce((closest, el) => {
+                const box = el.getBoundingClientRect();
+                const offset = y - box.top - box.height / 2;
+                if (offset < 0 && offset > closest.offset) return { offset, el };
+                return closest;
+            }, { offset: Number.NEGATIVE_INFINITY }).el;
+        }
+
+        // Atribui IDs estáveis aos cards que não têm
+        document.querySelectorAll('.draggable-card').forEach((card, i) => {
+            if (!card.id) card.id = `draggable-card-${i}`;
+        });
+
+        // Registra eventos
+        document.querySelectorAll('.drag-handle').forEach(handle => {
+            handle.style.cursor = 'grab';
+            handle.addEventListener('mousedown', () => { handle.style.cursor = 'grabbing'; });
+            handle.addEventListener('mouseup',   () => { handle.style.cursor = 'grab'; });
+            const card = handle.closest('.draggable-card');
+            if (!card) return;
+            card.draggable = true;
+            card.addEventListener('dragstart', onDragStart);
+            card.addEventListener('dragend',   onDragEnd);
+        });
+
+        Object.values(containers).forEach(container => {
+            if (!container) return;
+            container.addEventListener('dragover', onDragOver);
+            container.addEventListener('drop',     onDrop);
+        });
+
+        // Restaura layout salvo
+        restoreLayout();
+
+        // Botão reset layout (opcional — adiciona ao header se quiser)
+        window.resetCardLayout = function() {
+            localStorage.removeItem(STORAGE_KEY);
+            location.reload();
+        };
+    })();
+
+    // ── Sincroniza valores do botStats com dados já buscados ─────────────────
+    function syncBotStats() {
+        // HOJE — lê do hToday oculto (alimentado pelo fetchState)
+        const todayEl = document.getElementById('hToday');
+        const botToday = document.getElementById('botStatToday');
+        if (todayEl && botToday && todayEl.textContent.trim() !== '—') {
+            botToday.textContent = todayEl.textContent.trim();
+            const pnl = parseFloat(todayEl.textContent.replace(/[^0-9.\-]/g,''));
+            botToday.style.color = pnl >= 0 ? 'var(--green)' : 'var(--red)';
+        }
+
+        // TOTAL e SALDO — lê dos elementos ocultos alimentados pelo fetchState
+        const map = [
+            ['hTotal',   'botStatTotal'],
+            ['hBalance', 'botStatBalance'],
+        ];
+        map.forEach(([src, dst]) => {
+            const s = document.getElementById(src);
+            const d = document.getElementById(dst);
+            if (s && d && s.textContent.trim() !== '—') d.textContent = s.textContent.trim();
+        });
+
+        // WIN RATE — lê do elemento de texto direto
+        const wrValEl = document.getElementById('winRateVal') || document.getElementById('winRate');
+        const wrEl    = document.getElementById('botStatWr');
+        if (wrValEl && wrEl && wrValEl.textContent.trim() !== '—')
+            wrEl.textContent = wrValEl.textContent.trim();
+    }
+
     // ── Boot ──────────────────────────────────────────────────────────────────
     setTimeout(initChart, 300);
     loadConfig();
@@ -1490,6 +1808,310 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(fetchState, 3000);
     setInterval(fetchMtf, 5000);
     setInterval(fetchMarketBar, 15000);
+    setInterval(syncBotStats, 3000);
     fetchLogs();
     setInterval(fetchLogs, 5000);
+
+    initSupportTickets();
 });
+
+// ════════════════════════════════════════════════════════════════════════════
+// 🎫 SUPORTE — TICKETS
+// ════════════════════════════════════════════════════════════════════════════
+function initSupportTickets() {
+    const CATEGORY_LABELS = {
+        bug: '🐛 Bug', duvida: '❓ Dúvida', financeiro: '💰 Financeiro',
+        seguranca: '🔒 Segurança', sugestao: '💡 Sugestão', outro: '📋 Outro',
+    };
+    const STATUS_LABELS = {
+        aberto: 'Aberto', em_andamento: 'Em andamento',
+        resolvido: 'Resolvido', fechado: 'Fechado',
+    };
+    const STATUS_COLORS = {
+        aberto: 'var(--yellow)', em_andamento: 'var(--cyan)',
+        resolvido: 'var(--green)', fechado: 'var(--text3)',
+    };
+    const PRIORITY_COLORS = {
+        baixa: 'var(--text3)', normal: 'var(--cyan)',
+        alta: 'var(--yellow)', urgente: 'var(--red)',
+    };
+
+    function csrfHeaders() {
+        return { 'Content-Type': 'application/json', 'X-CSRFToken': document.getElementById('csrf_token')?.value || '' };
+    }
+
+    function formatDate(iso) {
+        if (!iso) return '—';
+        try {
+            const d = new Date(iso);
+            return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'});
+        } catch { return iso; }
+    }
+
+    async function loadMyTickets() {
+        const list = document.getElementById('ticketsList');
+        if (!list) return;
+        try {
+            const res = await fetch('/api/tickets');
+            const data = await res.json();
+            if (!data.ok || !data.tickets || data.tickets.length === 0) {
+                list.innerHTML = `<div style="text-align:center;color:var(--text3);font-family:var(--font-mono);font-size:11px;padding:30px 0;">
+                    Nenhum ticket aberto ainda.<br>Use o formulário ao lado para reportar um problema.
+                </div>`;
+                return;
+            }
+            list.innerHTML = data.tickets.map(t => `
+                <div class="ticket-card" data-ticket-id="${t.id}" style="
+                    background:rgba(0,245,255,.03);border:1px solid rgba(0,245,255,.12);
+                    border-radius:4px;padding:10px 12px;cursor:pointer;transition:all .2s;
+                ">
+                    <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;margin-bottom:5px;">
+                        <span style="font-family:var(--font-mono);font-size:11px;color:var(--text1);font-weight:600;flex:1;">
+                            ${_escapeHtml(t.subject)}
+                        </span>
+                        <span style="font-size:8px;font-family:var(--font-mono);padding:2px 6px;border-radius:3px;
+                            background:rgba(0,0,0,.3);color:${STATUS_COLORS[t.status]||'var(--text2)'};
+                            border:1px solid ${STATUS_COLORS[t.status]||'var(--text2)'}40;white-space:nowrap;">
+                            ${STATUS_LABELS[t.status]||t.status}
+                        </span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--font-mono);font-size:9px;color:var(--text3);">
+                        <span>${CATEGORY_LABELS[t.category]||t.category} · #${t.id} · ${t.msg_count} msg${t.msg_count!=1?'s':''}</span>
+                        <span>${formatDate(t.updated_at)}</span>
+                    </div>
+                </div>
+            `).join('');
+
+            list.querySelectorAll('.ticket-card').forEach(card => {
+                card.addEventListener('mouseenter', () => { card.style.borderColor = 'rgba(0,245,255,.4)'; });
+                card.addEventListener('mouseleave', () => { card.style.borderColor = 'rgba(0,245,255,.12)'; });
+                card.addEventListener('click', () => openTicketDetail(card.dataset.ticketId));
+            });
+        } catch (e) {
+            console.error('Erro ao carregar tickets:', e);
+            list.innerHTML = `<div style="text-align:center;color:var(--red);font-family:var(--font-mono);font-size:11px;padding:20px 0;">Erro ao carregar tickets.</div>`;
+        }
+    }
+
+    async function openTicketDetail(ticketId) {
+        try {
+            const res = await fetch(`/api/tickets/${ticketId}`);
+            const data = await res.json();
+            if (!data.ok) { showAppAlert(data.error || 'Erro ao abrir ticket.', 'ERRO'); return; }
+
+            const t = data.ticket;
+            document.getElementById('ticketDetailSubject').textContent = t.subject;
+            document.getElementById('ticketDetailMeta').innerHTML =
+                `#${t.id} · ${CATEGORY_LABELS[t.category]||t.category} · status: <span style="color:${STATUS_COLORS[t.status]}">${STATUS_LABELS[t.status]}</span>`;
+
+            const thread = document.getElementById('ticketDetailThread');
+            thread.innerHTML = t.messages.map(m => {
+                const who     = m.is_admin ? '🛡️ Suporte' : 'Você';
+                const bg      = m.is_admin ? 'rgba(176,96,255,.08)' : 'rgba(0,245,255,.08)';
+                const border  = m.is_admin ? 'rgba(176,96,255,.2)'  : 'rgba(0,245,255,.2)';
+                const side    = m.is_admin ? 'flex-start' : 'flex-end';
+                // .trim() + sem quebra de linha/indentação ao redor do texto interpolado —
+                // com white-space:pre-wrap, qualquer espaço/indentação do próprio template
+                // é preservado literalmente e empurra o texto pra direita.
+                const safeMsg = _escapeHtml(m.message.trim());
+                return `<div style="align-self:${side};max-width:80%;background:${bg};border:1px solid ${border};border-radius:8px;padding:8px 12px;text-align:left;">`
+                     + `<div style="font-family:var(--font-mono);font-size:9px;color:var(--text3);margin-bottom:4px;text-align:left;">${who} · ${formatDate(m.created_at)}</div>`
+                     + `<div style="font-family:var(--font-mono);font-size:11px;color:var(--text1);white-space:pre-wrap;word-break:break-word;text-align:left;">${safeMsg}</div>`
+                     + `</div>`;
+            }).join('');
+            thread.scrollTop = thread.scrollHeight;
+
+            const modal = document.getElementById('ticketDetailModal');
+            modal.style.display = 'flex';
+            modal.dataset.ticketId = ticketId;
+        } catch (e) {
+            console.error('Erro ao abrir ticket:', e);
+        }
+    }
+
+    async function sendTicketReply() {
+        const modal = document.getElementById('ticketDetailModal');
+        const ticketId = modal?.dataset.ticketId;
+        const input = document.getElementById('ticketReplyInput');
+        const message = input?.value.trim();
+        if (!ticketId || !message) return;
+
+        try {
+            const res = await fetch(`/api/tickets/${ticketId}/reply`, {
+                method: 'POST', headers: csrfHeaders(),
+                body: JSON.stringify({ message }),
+            });
+            const data = await res.json();
+            if (data.ok) {
+                input.value = '';
+                await openTicketDetail(ticketId);
+                await loadMyTickets();
+            } else {
+                showAppAlert(data.error || 'Erro ao enviar resposta.', 'ERRO');
+            }
+        } catch (e) {
+            console.error('Erro ao responder ticket:', e);
+        }
+    }
+
+    // Modal genérico de aviso/erro — estilo cmd-terminal, substitui alert() nativo.
+    function showAppAlert(message, title) {
+        const modal  = document.getElementById('appAlertModal');
+        const msgEl  = document.getElementById('appAlertMessage');
+        const titleEl= document.getElementById('appAlertTitle');
+        const btnOk  = document.getElementById('btnAppAlertOk');
+        if (!modal) { alert(message); return; }
+
+        msgEl.textContent = message;
+        titleEl.textContent = title || 'AVISO';
+        modal.style.display = 'flex';
+
+        const close = () => { modal.style.display = 'none'; cleanup(); };
+        const onOverlay = (e) => { if (e.target === modal) close(); };
+        function cleanup() {
+            btnOk.removeEventListener('click', close);
+            modal.removeEventListener('click', onOverlay);
+        }
+        btnOk.addEventListener('click', close);
+        modal.addEventListener('click', onOverlay);
+    }
+
+    async function deleteTicket() {
+        const modal = document.getElementById('ticketDetailModal');
+        const ticketId = modal?.dataset.ticketId;
+        if (!ticketId) return;
+
+        const subject = document.getElementById('ticketDetailSubject')?.textContent || `#${ticketId}`;
+        const confirmed = await showConfirmDeleteTicketModal(subject);
+        if (!confirmed) return;
+
+        try {
+            const res = await fetch(`/api/tickets/${ticketId}`, {
+                method: 'DELETE', headers: csrfHeaders(),
+            });
+            const data = await res.json();
+            if (data.ok) {
+                modal.style.display = 'none';
+                await loadMyTickets();
+            } else {
+                showAppAlert(data.error || 'Erro ao excluir ticket.', 'ERRO');
+            }
+        } catch (e) {
+            console.error('Erro ao excluir ticket:', e);
+            showAppAlert('Erro ao excluir ticket.', 'ERRO');
+        }
+    }
+
+    // Modal customizado de confirmação — substitui o confirm() nativo do navegador.
+    // Retorna uma Promise<boolean> resolvida ao clicar em EXCLUIR (true) ou
+    // CANCELAR/fechar por fora (false).
+    function showConfirmDeleteTicketModal(subject) {
+        return new Promise((resolve) => {
+            const modal   = document.getElementById('confirmDeleteTicketModal');
+            const subEl   = document.getElementById('confirmDeleteTicketSubject');
+            const btnYes  = document.getElementById('btnConfirmDeleteTicket');
+            const btnNo   = document.getElementById('btnCancelDeleteTicket');
+            if (!modal) { resolve(confirm(`Excluir o ticket "${subject}"?`)); return; }
+
+            subEl.textContent = subject;
+            modal.style.display = 'flex';
+
+            const cleanup = (result) => {
+                modal.style.display = 'none';
+                btnYes.removeEventListener('click', onYes);
+                btnNo.removeEventListener('click', onNo);
+                modal.removeEventListener('click', onOverlay);
+                resolve(result);
+            };
+            const onYes = () => cleanup(true);
+            const onNo  = () => cleanup(false);
+            const onOverlay = (e) => { if (e.target === modal) cleanup(false); };
+
+            btnYes.addEventListener('click', onYes);
+            btnNo.addEventListener('click', onNo);
+            modal.addEventListener('click', onOverlay);
+        });
+    }
+
+    async function createTicket() {
+        const btn      = document.getElementById('btnEnviarTicket');
+        const msgEl    = document.getElementById('ticketMsg');
+        const subject  = document.getElementById('ticketSubject')?.value.trim();
+        const message  = document.getElementById('ticketMessage')?.value.trim();
+        const category = document.getElementById('ticketCategory')?.value;
+        const priority = document.getElementById('ticketPriority')?.value;
+
+        if (msgEl) msgEl.innerHTML = '';
+
+        if (!subject || subject.length < 3) {
+            if (msgEl) msgEl.innerHTML = '<div style="color:var(--red);font-family:var(--font-mono);font-size:10px;margin:8px 0;">⚠ Assunto deve ter pelo menos 3 caracteres.</div>';
+            return;
+        }
+        if (!message || message.length < 10) {
+            if (msgEl) msgEl.innerHTML = '<div style="color:var(--red);font-family:var(--font-mono);font-size:10px;margin:8px 0;">⚠ Descreva o problema com pelo menos 10 caracteres.</div>';
+            return;
+        }
+
+        btn.disabled = true;
+        btn.textContent = 'ENVIANDO...';
+
+        try {
+            const res = await fetch('/api/tickets', {
+                method: 'POST', headers: csrfHeaders(),
+                body: JSON.stringify({ subject, message, category, priority }),
+            });
+            const data = await res.json();
+            if (data.ok) {
+                document.getElementById('ticketSubject').value = '';
+                document.getElementById('ticketMessage').value = '';
+                if (msgEl) msgEl.innerHTML = '<div style="color:var(--green);font-family:var(--font-mono);font-size:10px;margin:8px 0;">✅ Ticket enviado! Nossa equipe vai responder em breve.</div>';
+                await loadMyTickets();
+            } else {
+                if (msgEl) msgEl.innerHTML = `<div style="color:var(--red);font-family:var(--font-mono);font-size:10px;margin:8px 0;">⚠ ${_escapeHtml(data.error || 'Erro ao enviar ticket.')}</div>`;
+            }
+        } catch (e) {
+            console.error('Erro ao criar ticket:', e);
+            if (msgEl) msgEl.innerHTML = '<div style="color:var(--red);font-family:var(--font-mono);font-size:10px;margin:8px 0;">⚠ Erro de conexão.</div>';
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '📨 ENVIAR TICKET';
+        }
+    }
+
+    document.getElementById('btnEnviarTicket')?.addEventListener('click', createTicket);
+    document.getElementById('btnRefreshTickets')?.addEventListener('click', loadMyTickets);
+    document.getElementById('btnCloseTicketDetail')?.addEventListener('click', () => {
+        document.getElementById('ticketDetailModal').style.display = 'none';
+    });
+    document.getElementById('btnSendTicketReply')?.addEventListener('click', sendTicketReply);
+    document.getElementById('btnDeleteTicket')?.addEventListener('click', deleteTicket);
+    document.getElementById('ticketReplyInput')?.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') sendTicketReply();
+    });
+
+    // Sub-tabs do card de Suporte: Enviar Ticket / Meus Tickets
+    document.querySelectorAll('.support-subtab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const target = btn.dataset.subtab;
+
+            document.querySelectorAll('.support-subtab-btn').forEach(b => {
+                b.classList.toggle('active', b.dataset.subtab === target);
+            });
+            document.querySelectorAll('.support-subtab-panel').forEach(panel => {
+                const isTarget = panel.dataset.subtabPanel === target;
+                panel.style.display = isTarget ? (target === 'list' ? 'flex' : 'block') : 'none';
+            });
+
+            if (target === 'list') loadMyTickets();
+        });
+    });
+
+    // Carrega tickets quando a aba Suporte é aberta pela primeira vez
+    const originalSwitch = window._switchToTab;
+    if (typeof originalSwitch === 'function') {
+        window._switchToTab = function(tabId) {
+            originalSwitch(tabId);
+            if (tabId === 'tab-support') loadMyTickets();
+        };
+    }
+}

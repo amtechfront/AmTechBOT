@@ -1,39 +1,79 @@
-AmTechBot ETH 🚀
-O AmTechBot ETH é um sistema de trading automatizado de alta performance, projetado para operar reversões de tendência no ativo Ethereum (ETH). O bot combina análise de múltiplos timeframes (M5, M15 e H1) com um sistema rigoroso de gestão de risco e controle de volatilidade.
+# Parameterized Backtest Optimization System
 
-⚙️ Visão Geral do Sistema
-O sistema foi construído para identificar zonas de exaustão vendedora e executar entradas com base em confluência técnica, minimizando a exposição a mercados em tendência de baixa macro.
+## Overview
+This system performs extensive parameter optimization for a 3-mode trading strategy (PUMP, REVERSAL, BREAKOUT) on ETH/USDT 5m data, as requested in the user's specifications.
 
-Funcionalidades Principais
-Análise Multi-Timeframe: Filtros de tendência em H1 (EMA200) e exaustão em M15 para validar sinais do M5.
+## Files in this directory
 
-Gestão de Risco Dinâmica: * Ajuste de Stop Loss baseado no ATR (Average True Range).
+1. `parameterized_backtest.py` - Main optimization script implementing all three phases
+2. `quick_test.py` - Simple test script to verify functionality (uses small data sample)
+3. `quick_test_results.csv` - Results from the quick test
+4. Various output files generated when running the full optimization
 
-Breakeven automático para proteção de capital.
+## How it works
 
-Modo de Proteção (Cool Down): Sistema de bloqueio automático após stops para evitar "trading de vingança" ou reentradas em mercados desfavoráveis.
+The system implements the three-phase optimization process as requested:
 
-Auditoria de Mercado: Registro detalhado de logs para análise de eficiência das operações.
+### Phase 1: Individual Parameter Variations
+Tests each parameter individually while keeping others at default values:
+- **REVERSAL**: RSI threshold [30,35,40,45], volume filter types [A,B,C], strong candle condition [True/False], EMA10/EMA30 vs EMA20/EMA50 [True/False]
+- **PUMP**: Volume threshold [1.5,1.8,2.0,2.2,2.5], RSI range [[50,65],[55,70],[60,75]], BB multiplier [2.0,2.5], EMA filters [True/False]
+- **BREAKOUT**: Lookback period [15,20,25,30], volume threshold [1.2,1.5,1.8], RSI minimum [45,50,55]
+- **Risk Management**: 5 predefined combinations (A through E)
 
-🛠️ Arquitetura do Bot
-bot_v6.py: Motor central de execução e lógica de decisão.
+### Phase 2: Combination Testing
+Takes the top 3 variations from each parameter category (based on total return) and tests all combinations:
+- REVERSAL combinations: ~3^4 = 81 combinations
+- PUMP combinations: ~3^4 = 81 combinations  
+- BREAKOUT combinations: ~3^3 = 27 combinations
+- Total: ~189 combinations
 
-security.py: Camada de segurança e validação de confluência (filtros).
+### Phase 3: Multi-Objective Optimization
+Evaluates the top 10 combinations from Phase 2 using a weighted score:
+- Sharpe Ratio (weight 0.30)
+- Profit Factor (weight 0.25)
+- Return/Drawdown ratio (weight 0.20)
+- Win Rate (weight 0.15)
+- Number of Trades (weight 0.10)
 
-db_manager.py: Persistência de dados, histórico de posições e estados do bot.
+## Output Files Generated
+When running the full optimization, the system produces:
 
-dashboard.js: Frontend de monitoramento em tempo real.
+1. `backtest_otimizado_trades.csv` - Complete trade log for the best combination
+2. `backtest_otimizado_summary.txt` - Textual summary with analysis and comparisons
+3. `backtest_otimizado_ranking.csv` - Ranking of top 10 combinations
+4. `backtest_otimizado_equity_curve.png` - Equity curve chart (requires matplotlib)
+5. `backtest_otimizado_heatmap.png` - Parameter heatmap (requires matplotlib)
+6. `phase1_individual_variations.csv` - All Phase 1 results
+7. `phase2_combinations.csv` - All Phase 2 results
 
-🚀 Como Colocar em Operação
-Ambiente: Certifique-se de ter o Python instalado.
+## Usage Instructions
 
-Dependências: Execute pip install -r requirements.txt.
+### Quick Test (Recommended for verification)
+```bash
+python quick_test.py
+```
+This runs a fast test using a small data sample (5,000 rows) to verify the system works correctly. Completes in under a minute.
 
-Configuração: Defina suas credenciais no arquivo de variáveis de ambiente (.env).
+### Full Optimization
+```bash
+python parameterized_backtest.py
+```
+This runs the complete optimization using a 50,000 row sample (default) for reasonable speed.
 
-Banco de Dados: O sistema cria a estrutura necessária automaticamente na primeira inicialização.
+**To use the full dataset**, modify line 8 in `parameterized_backtest.py`:
+```python
+def __init__(self, data_path='../dados_historicos/ETHUSDT_5m.csv', sample_size=None):
+```
+Setting `sample_size=None` will use all available data.
 
-Execução: Inicie o bot com python bot_v6.py.
+## Expected Performance
+- With 50,000 row sample: ~1-2 minutes per backtest
+- Full optimization (~400 backtests): ~8-16 hours
+- With full dataset: Significantly longer (scales linearly with data size)
 
-🛡️ Aviso Legal
-Este bot é uma ferramenta de auxílio à tomada de decisão. O mercado de criptoativos é altamente volátil. O uso de automação não garante lucros e pode resultar em perdas financeiras. Utilize sempre com capital de risco e monitore as operações.
+## Notes
+1. The system defaults to using 50,000 rows for balance between accuracy and speed
+2. For final production runs, consider using the full dataset or walk-forward validation
+3. Generated PNG files require matplotlib; install with `pip install matplotlib` if needed
+4. All file paths are relative to the Trader_bot project root directory

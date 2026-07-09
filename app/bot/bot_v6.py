@@ -88,16 +88,40 @@ from app.api.coinex_api import (
 # ══════════════════════════════════════════════════════════════════════════════
 
 # ── Hiperparâmetros do Comandante ─────────────────────────────────────────────
-CONF_THRESHOLD  = 40    # score mínimo para sair do STANDBY
-                        # (revertido de 43 → 40: threshold alto demais perdia pumps reais)
+# Histerese ASSIMÉTRICA reintroduzida: entrada exige mais convicção que
+# manutenção. Antes havia um único CONF_THRESHOLD=40 pros dois casos — isso
+# deixava a barra de ENTRADA baixa demais (mercado fraco gerando confiança de
+# 42-45 já bastava pra abrir posição). Com valores separados, uma vez dentro
+# do trade uma oscilação momentânea do score não expulsa a posição à toa
+# (histórico anterior já tinha 43 fixo demais e perdia pumps reais — a
+# assimetria resolve isso sem reintroduzir aquele problema, já que só a
+# ENTRADA ficou mais exigente).
+CONF_THRESHOLD_ENTRY = 45   # score mínimo para SAIR do STANDBY (entrar em PUMP/REVERSAL)
+CONF_THRESHOLD_HOLD  = 35   # score mínimo para CONTINUAR no modo já ativo
 MIN_MODE_BARS   = 6    # permanência mínima antes de trocar de modo
+
+# Guard de velocidade (ver comentário no loop de gestão de posições): queda
+# entre dois ticks consecutivos (~10s de intervalo) maior que este valor
+# dispara saída imediata, sem esperar o cálculo normal de stop por ATR.
+# 0.35% em ~10s é bem acima do ruído normal do ETH — calibrar conforme dados
+# reais se gerar falsos positivos (sair em quedas que na verdade reverteriam).
+VELOCITY_CRASH_THRESHOLD = 0.0035
+
+# Detecção de "subindo mas perdendo força" (desaceleração, não ATR/volatilidade).
+# Ver _get_current_atr() para o cálculo. Quando detectado, aperta tanto o
+# trigger de ativação do breakeven quanto a distância do ratchet — sem
+# precisar o usuário mexer manualmente no slider a cada vez que notar isso.
+MOMENTUM_WEAK_LOOKBACK        = 3     # candles usados pra comparar força do movimento
+MOMENTUM_WEAK_RATIO           = 0.5   # candle atual < 50% da média anterior = "fraco"
+MOMENTUM_WEAK_TRIGGER_ADJUST  = 0.7   # aperta trigger em 30% quando fraco
+MOMENTUM_WEAK_RATCHET_ADJUST  = 0.75  # aperta distância do ratchet em 25% quando fraco
 
 # Estado de histerese por símbolo — preservado entre candles
 _cmd_state: dict = {}
 # { symbol: { "mode": str, "conf": float, "bars_in_mode": int } }
 
 # ── Pesos por performance recente (atualizados após cada trade) ───────────────
-_mode_weights: dict = {"PUMP": 1.0, "REVERSAL": 1.0, "BREAKOUT": 1.0}
+_mode_weights: dict = {"PUMP": 1.0, "REVERSAL": 1.0}
 
 
 def _calc_adx(df: pd.DataFrame, period: int = 14) -> tuple[pd.Series, pd.Series, pd.Series]:
@@ -182,9 +206,8 @@ def calcular_scores_modo(df: pd.DataFrame) -> dict[str, float]:
     open_v  = float(open_.iloc[-1])
     high20  = float(high.iloc[-20:].max()) if len(high) >= 20 else c
 
-    # ── Score PUMP (8 critérios) ─────────────────────────────────────────────
+    # ── Score PUMP (8 critérios, pesos NÃO mais uniformes) ───────────────────
     pump_score = 0.0
-    # compute needed variables
     high_last = float(high.iloc[-1])
     low_last = float(low.iloc[-1])
     candle_range = (high_last - low_last) / c if c > 0 else 0
@@ -194,52 +217,54 @@ def calcular_scores_modo(df: pd.DataFrame) -> dict[str, float]:
     price_prev = float(close.iloc[-2]) if len(close) >= 2 else c
     momentum = (c - price_prev) / price_prev if price_prev > 0 else 0
     bb_width_v = float(bb_width.iloc[-1]) if not pd.isna(bb_width.iloc[-1]) else 0.0
-    pump_score += 12 if adx_v > 15 else 0
-    pump_score += 12 if c > ema20_v else 0
-    pump_score += 12 if vol_crescendo else 0
-    pump_score += 12 if candle_range > avg_range * 1.20 else 0  # ← OTIMIZADO
-    pump_score += 12 if momentum > 0.001 else 0
-    pump_score += 12 if rsi_v < 62 else 0                      # ← OTIMIZADO
-    pump_score += 14 if c > bb_u * 0.98 else 0
-    pump_score += 14 if bb_width_v < 0.03 else 0
+    # Reponderado: RSI é o único indicador que mede "quanto a moeda já andou
+    # em relação à sua própria volatilidade" (extensão/exaustão) — os outros
+    # 7 medem só "algo está se movendo agora" (reativos, atrasados, ou
+    # suscetíveis a ruído/clímax). Peso do RSI subiu de 12→24; distribuído
+    # proporcionalmente entre os demais para manter soma em 100.
+    pump_score += 10 if adx_v > 15 else 0
+    pump_score += 10 if c > ema20_v else 0
+    pump_score += 10 if vol_crescendo else 0
+    pump_score += 10 if candle_range > avg_range * 1.20 else 0  # ← OTIMIZADO
+    pump_score += 10 if momentum > 0.001 else 0
+    pump_score += 24 if rsi_v < 62 else 0                       # RSI: peso dobrado
+    pump_score += 16 if c > bb_u * 0.98 else 0
+    pump_score += 10 if bb_width_v < 0.03 else 0                # redundante c/ ATR — peso reduzido
     # Total: 100 pontos
 
-    # ── Score REVERSAL (5 critérios × 20 pts) ────────────────────────────────
+    # ── Score REVERSAL (5 critérios, pesos NÃO mais uniformes) ───────────────
     rev_score = 0.0
+    # Mesmo princípio: RSI em sobrevenda é a medida mais direta de exaustão
+    # vendedora. Peso subiu de 20→30.
     rev_score += 20 if adx_v < 20 or mdi_v > pdi_v         else 0  # 1. Tendência fraca ou baixista
-    rev_score += 20 if rsi_v < 40                           else 0  # 2. RSI em sobrevenda
-    rev_score += 20 if c < ema20_v                          else 0  # 3. Preço abaixo da EMA20
-    rev_score += 20 if v < vol_ma * 0.8                     else 0  # 4. Volume baixo (exaustão)
+    rev_score += 30 if rsi_v < 40                           else 0  # 2. RSI em sobrevenda — peso maior
+    rev_score += 15 if c < ema20_v                          else 0  # 3. Preço abaixo da EMA20
+    rev_score += 15 if v < vol_ma * 0.8                     else 0  # 4. Volume baixo (exaustão, ruidoso na CoinEx)
     rev_score += 20 if c > open_v                           else 0  # 5. Candle de alta (reversão)
 
-    # ── Score BREAKOUT (5 critérios × 20 pts) ────────────────────────────────
-    bo_score = 0.0
-    bo_score += 20 if c > high20 * (1 + BREAKOUT_MARGIN)   else 0  # 1. Rompimento da resistência
-    bo_score += 20 if v > vol_ma * 1.2                     else 0  # 2. Volume acima da média
-    bo_score += 20 if 45 <= rsi_v <= 75                    else 0  # 3. RSI em zona saudável
-    bo_score += 20 if ema20_v > ema50_v                    else 0  # 4. EMA20 acima da EMA50
-    bo_score += 20 if adx_v > 15                           else 0  # 5. Alguma direcionalidade
+    # ── BREAKOUT removido (análise OOS: desalinhamento estrutural com regime
+    # lateral/baixa volatilidade — ver histórico do projeto). high20 mantido
+    # acima só por se ainda for usado por outra função; bo_score não é mais
+    # calculado nem retornado.
 
     return {
         "PUMP":     round(pump_score, 1),
         "REVERSAL": round(rev_score,  1),
-        "BREAKOUT": round(bo_score,   1),
     }
 
 
 def atualizar_pesos_por_performance(trades_recentes: list) -> None:
     """
     Atualiza _mode_weights com base no win-rate dos últimos 20 trades por modo.
-    Pesos normalizados para somar 3.0 (um por modo).
+    Pesos normalizados para somar 2.0 (um por modo — BREAKOUT removido).
     """
     global _mode_weights
     contadores = {"PUMP": {"wins": 0, "total": 0},
-                  "REVERSAL": {"wins": 0, "total": 0},
-                  "BREAKOUT": {"wins": 0, "total": 0}}
+                  "REVERSAL": {"wins": 0, "total": 0}}
 
     for t in trades_recentes[-20:]:
         modo = str(t.get("exit_reason", "") or t.get("entry_reason", "") or "")
-        for m in ["PUMP", "REVERSAL", "BREAKOUT"]:
+        for m in ["PUMP", "REVERSAL"]:
             if m in modo.upper():
                 contadores[m]["total"] += 1
                 pnl = float(str(t.get("pnl_usd", 0) or 0).replace("+", "") or 0)
@@ -255,7 +280,7 @@ def atualizar_pesos_por_performance(trades_recentes: list) -> None:
             pesos_raw[m] = 0.5  # prior neutro se menos de 3 trades
 
     total = sum(pesos_raw.values()) or 1.0
-    fator = 3.0 / total  # normaliza para somar 3
+    fator = 2.0 / total  # normaliza para somar 2 (PUMP + REVERSAL)
     _mode_weights = {m: round(v * fator, 3) for m, v in pesos_raw.items()}
 
 
@@ -267,7 +292,8 @@ def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
       - Scores de confiança (ADX, Bollinger, RSI, volume, EMAs)
       - Histerese (MIN_MODE_BARS antes de trocar)
       - Pesos por performance recente
-      - STANDBY quando nenhum score ≥ CONF_THRESHOLD
+      - STANDBY quando nenhum score ≥ limiar (CONF_THRESHOLD_ENTRY na entrada,
+        CONF_THRESHOLD_HOLD na manutenção)
 
     Retorna (modo, confiança) onde confiança ∈ [0, 100].
     Compatível com a assinatura antiga — df5 e symbol são opcionais.
@@ -275,6 +301,7 @@ def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
     global _cmd_state
 
     # ── Fallback para lógica antiga se df5 não foi passado ───────────────────
+    # BREAKOUT removido — fallback agora só decide entre PUMP/REVERSAL/STANDBY.
     if df5 is None or len(df5) < 30:
         tendencia_macro_forte = mtf_context.h1_ema50 > mtf_context.h1_ema200
         forca_15m = mtf_context.m15_ema20 > mtf_context.m15_ema50
@@ -283,7 +310,7 @@ def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
         elif not tendencia_macro_forte and mtf_context.h1_rsi < 40:
             return "REVERSAL", 60.0
         else:
-            return "BREAKOUT", 40.0
+            return "STANDBY", 0.0
 
     # ── Atualiza pesos se trades foram passados ───────────────────────────────
     if trades_recentes:
@@ -324,8 +351,7 @@ def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
 
     if melhor_modo == "REVERSAL" and tendencia_macro and mtf_context.h1_rsi > 55:
         melhor_conf *= 0.6   # penaliza REVERSAL em tendência forte de alta
-    if melhor_modo == "BREAKOUT" and not forca_15m:
-        melhor_conf *= 0.8
+    # BREAKOUT removido — não há mais penalização para esse modo
 
     melhor_conf = round(melhor_conf, 1)
 
@@ -333,8 +359,14 @@ def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
     modo_atual    = state["mode"]
     bars_in_mode  = state["bars_in_mode"] + 1
 
-    if melhor_conf < CONF_THRESHOLD:
-        # Nenhum modo suficientemente confiante
+    # Limiar depende se está ENTRANDO num modo novo ou MANTENDO o atual —
+    # entrada exige mais convicção (CONF_THRESHOLD_ENTRY) que manutenção
+    # (CONF_THRESHOLD_HOLD), evita tanto entrar em mercado fraco quanto sair
+    # à toa de um trade que só teve uma oscilação momentânea de score.
+    limiar_ativo = CONF_THRESHOLD_HOLD if (melhor_modo == modo_atual and modo_atual != "STANDBY") else CONF_THRESHOLD_ENTRY
+
+    if melhor_conf < limiar_ativo:
+        # Não bateu o limiar necessário para este caso (entrada ou manutenção)
         novo_modo = "STANDBY"
         nova_conf = melhor_conf
     elif melhor_modo != modo_atual:
@@ -426,11 +458,15 @@ def is_bot_enabled() -> bool:
 # ⚙️  CONFIG (valores padrão; sobrescritos por load_live_config())
 # ══════════════════════════════════════════════════════════════════════════════
 RISK_PER_TRADE          = 0.95
-TRAILING_STOP_PERCENT   = 0.008
 MIN_PROFIT_TO_TRAIL     = 0.016    # ← OTIMIZADO Monte Carlo (era 0.015)
 STOP_LOSS_PERCENT       = 0.013    # ← OTIMIZADO Monte Carlo (era 0.015)
 MAX_CONCURRENT_TRADES   = 1
 COOLDOWN_AFTER_STOP     = 360
+# Cooldown curto após saída via BREAKEVEN (lucro pequeno/rápido) — evita
+# recomprar o mesmo símbolo minutos depois, no topo do mesmo pump que acabou
+# de reverter. Mais curto que o de STOP porque não foi uma perda, só uma
+# pausa pra não perseguir o rabo do movimento anterior.
+COOLDOWN_AFTER_BREAKEVEN = 240
 STOP_COOLDOWN_PENALTY   = 3600
 TAKE_PROFIT_PARTIAL_PCT = 0.025
 TAKE_PROFIT_PARTIAL_QTY = 0.50
@@ -458,10 +494,36 @@ BREAKOUT_VOL_MULT        = 1.1
 BREAKOUT_RSI_MIN         = 45
 BREAKOUT_RSI_MAX         = 75
 
-BREAKEVEN_TRIGGER_PCT   = 0.009    # ← OTIMIZADO Monte Carlo (era 0.008)
+BREAKEVEN_TRIGGER_PCT   = 0.009    # ← valor padrão; sobrescrito por load_live_config() (config do usuário)
 BREAKEVEN_FEE_BUFFER    = 0.002
 ATR_STOP_MULTIPLIER     = 2.2      # ← OTIMIZADO Monte Carlo (era 1.5)
 ATR_STOP_MAX_FACTOR     = 2.0
+
+# ── Breakeven dinâmico (trigger por ATR + nível em ratchet) ─────────────────
+# Trigger: o valor configurado pelo usuário (BREAKEVEN_TRIGGER_PCT, vindo do
+# slider) é a BASE/âncora — o ATR só MODULA essa base pra cima ou pra baixo,
+# dentro de uma faixa limitada. Isso corrige a v1 desta feature, que ignorava
+# o slider do usuário e usava só limites fixos (0.3%–2.0%) — mudar o slider
+# não tinha efeito nenhum no comportamento real.
+BREAKEVEN_ATR_REFERENCE_PCT = 0.006   # ATR% "normal" de referência p/ ETH 5min (~0.6%)
+BREAKEVEN_ATR_ADJUST_MIN    = 0.6     # nunca menos que 60% do valor configurado
+BREAKEVEN_ATR_ADJUST_MAX    = 1.6     # nunca mais que 160% do valor configurado
+BREAKEVEN_TRIGGER_MIN_PCT   = 0.003   # piso de segurança absoluto (alinhado ao validate_config)
+BREAKEVEN_TRIGGER_MAX_PCT   = 0.050   # teto de segurança absoluto (alinhado ao validate_config)
+# Nível: depois de ativo, o próprio stop de breakeven sobe (ratchet) seguindo
+# max_price com uma distância ATR. AJUSTADO após incidente real (ETH ATR baixo
+# ~0.38% do preço + multiplicador 1.1x = colchão de $6.90, estourado por uma
+# correção normal de 0.64% — venda prematura sem reversão de tendência real).
+# Agora usa o MESMO multiplicador do trailing normal (ATR_STOP_MULTIPLIER,
+# 2.2x) por padrão, e nunca deixa a distância cair abaixo de
+# BREAKEVEN_RATCHET_MIN_PCT do preço de compra — mesmo com ATR muito baixo
+# (mercado parado), garante um colchão mínimo contra ruído.
+BREAKEVEN_RATCHET_ATR_MULTIPLIER = ATR_STOP_MULTIPLIER  # 2.2x — alinhado ao trailing, não mais 1.1x
+BREAKEVEN_RATCHET_MIN_PCT        = 0.006  # piso: nunca menos que 0.6% de colchão, mesmo com ATR baixo
+# Buffer de confirmação: o ratchet só começa a apertar de verdade depois que o
+# preço já subiu esse tanto ALÉM do preço de trigger do breakeven — evita
+# "colar" o stop assim que o breakeven acaba de ativar (janela de respiro).
+BREAKEVEN_RATCHET_ARM_BUFFER_PCT = 0.004  # 0.4% de margem extra antes de ratchear
 
 # ── v6.6: Multi-Timeframe ─────────────────────────────────────────────────────
 MTF_1H_CANDLES          = 100    # ~4 dias de contexto no 1h
@@ -730,8 +792,9 @@ def is_higher_tf_aligned(ctx: MtfContext, mode: str = "REVERSAL") -> tuple[bool,
 # ⚙️  LOAD CONFIG
 # ══════════════════════════════════════════════════════════════════════════════
 def load_live_config() -> None:
-    global STOP_LOSS_PERCENT, MIN_PROFIT_TO_TRAIL, TRAILING_STOP_PERCENT
+    global STOP_LOSS_PERCENT, MIN_PROFIT_TO_TRAIL
     global TAKE_PROFIT_PARTIAL_PCT, TAKE_PROFIT_PARTIAL_QTY, RISK_PER_TRADE
+    global BREAKEVEN_TRIGGER_PCT
 
     def _safe_float(value, default: float) -> float:
         try:
@@ -745,16 +808,17 @@ def load_live_config() -> None:
             logger.warning("⚠️ Usuário %s não encontrado — mantendo config atual.", CTX.username)
             return
 
-        STOP_LOSS_PERCENT       = _safe_float(user_data.get("stop_loss"),           0.013)  # ← OTIMIZADO
-        MIN_PROFIT_TO_TRAIL     = _safe_float(user_data.get("min_profit_to_trail"), 0.016)  # ← OTIMIZADO
-        TRAILING_STOP_PERCENT   = _safe_float(user_data.get("trailing_stop"),       0.008)
-        TAKE_PROFIT_PARTIAL_PCT = _safe_float(user_data.get("tp_partial_pct"),      0.025)
-        TAKE_PROFIT_PARTIAL_QTY = _safe_float(user_data.get("tp_partial_qty"),      0.50)
-        RISK_PER_TRADE          = _safe_float(user_data.get("risk_per_trade"),       0.95)
+        STOP_LOSS_PERCENT       = _safe_float(user_data.get("stop_loss"),             0.013)  # ← OTIMIZADO
+        MIN_PROFIT_TO_TRAIL     = _safe_float(user_data.get("min_profit_to_trail"),   0.016)  # ← OTIMIZADO
+        TAKE_PROFIT_PARTIAL_PCT = _safe_float(user_data.get("tp_partial_pct"),        0.025)
+        TAKE_PROFIT_PARTIAL_QTY = _safe_float(user_data.get("tp_partial_qty"),        0.50)
+        RISK_PER_TRADE          = _safe_float(user_data.get("risk_per_trade"),        0.95)
+        BREAKEVEN_TRIGGER_PCT   = _safe_float(user_data.get("breakeven_trigger_pct"), 0.009)
 
         logger.info(
             f"⚙️ Config: stop={STOP_LOSS_PERCENT*100:.1f}% "
             f"trail={MIN_PROFIT_TO_TRAIL*100:.1f}% "
+            f"breakeven={BREAKEVEN_TRIGGER_PCT*100:.1f}% "
             f"risk={RISK_PER_TRADE*100:.0f}%"
         )
     except Exception as e:
@@ -954,27 +1018,74 @@ def calculate_atr(df: pd.DataFrame, period=14) -> pd.Series:
 def is_market_trending_up(df: pd.DataFrame, pump_mode: bool = False) -> bool:
     """
     Detecta tendência de alta no 5min.
-    pump_mode=True: relaxa o critério — aceita também momentum forte recente
-    mesmo sem EMA50 > EMA200 (pump começa ANTES do cruzamento).
+
+    pump_mode=False (REVERSAL/BREAKOUT):
+        Critério conservador: EMA50 > EMA200 com slope positivo.
+        Garante que só entramos em tendência macro estabelecida.
+
+    pump_mode=True (PUMP):
+        Critério calibrado para capturar pumps reais no 5min, derivado
+        do backtest em dados diários que mostrou EMA20 > EMA50 + slope
+        + ATR como o melhor filtro de entrada para pumps.
+
+        Tradução diário → 5min:
+          • EMA20 > EMA50     : mesmo conceito, timeframe correto (curto > médio)
+          • Slope EMA20 > -0.2% em 6 barras (30min): equivalente ao threshold
+            diário de -0.1%/dia — evita queda acelerada mas permite consolidação
+          • ATR > 0.1% do preço (ATR_MIN_PCT_BREAKOUT): mínimo de volatilidade
+            para movimento real existir (já usado no gate de candle para PUMP)
+
+        Adicionalmente, mantém o critério de momentum forte (mom3 > 0.5%
+        em 15min) como condição alternativa para capturar o início de pumps
+        que ainda não têm EMA20 > EMA50 mas mostram aceleração real.
     """
+    if len(df) < 50:
+        return False
+
     c     = df["close"]
+    e20   = calculate_ema(c, 20)
     e50   = calculate_ema(c, 50)
     e200  = calculate_ema(c, 200)
-    slope = e50.iloc[-1] - e50.iloc[-5]
     price = float(c.iloc[-1])
 
-    # Critério clássico: EMA50 > EMA200 com slope positivo
-    classic = e50.iloc[-1] > e200.iloc[-1] and abs(slope) > price * 0.001
+    # ── Modo conservador (REVERSAL / BREAKOUT) ────────────────────────────────
+    if not pump_mode:
+        slope_e50 = e50.iloc[-1] - e50.iloc[-5]
+        return bool(e50.iloc[-1] > e200.iloc[-1] and abs(slope_e50) > price * 0.001)
 
-    if pump_mode:
-        # Critério alternativo para PUMP: momentum forte nos últimos 3 candles
-        # mesmo que EMA50 ainda esteja abaixo da EMA200
-        mom3 = (float(c.iloc[-1]) - float(c.iloc[-4])) / float(c.iloc[-4]) if float(c.iloc[-4]) > 0 else 0
-        rsi_now = float(calculate_rsi(c).iloc[-1])
-        momentum_forte = mom3 > 0.005 and rsi_now < 75  # +0.5% em 3 candles, sem sobrecompra extrema
-        return classic or momentum_forte
+    # ── Modo PUMP — critério calibrado para 5min ──────────────────────────────
 
-    return classic
+    # 1. EMA20 acima da EMA50 no 5min (tendência de curto prazo positiva)
+    trend_short = float(e20.iloc[-1]) > float(e50.iloc[-1])
+
+    # 2. Slope da EMA20 nas últimas 6 barras (30min) não em queda acelerada
+    #    Threshold: -0.2% do valor da EMA20 em 30min
+    #    (equivalente a ~-0.1%/dia no diário considerando escala de tempo)
+    e20_now  = float(e20.iloc[-1])
+    e20_prev = float(e20.iloc[-7]) if len(e20) >= 7 else e20_now
+    slope_pct = (e20_now - e20_prev) / e20_prev if e20_prev > 0 else 0.0
+    slope_ok = slope_pct > -0.002  # aceita consolidação, bloqueia queda forte
+
+    # 3. ATR mínimo de 0.1% do preço — movimento real deve existir
+    atr_now = float(calculate_atr(df).iloc[-1])
+    atr_ok  = (atr_now / price) >= ATR_MIN_PCT_BREAKOUT  # 0.001 = 0.1%
+
+    # Critério principal: todos os três satisfeitos
+    criterio_principal = trend_short and slope_ok and atr_ok
+
+    # Critério alternativo: momentum forte nos últimos 3 candles (15min)
+    # captura o início de pumps antes do cruzamento EMA20/EMA50
+    # Exige também ATR mínimo e slope não em colapso para evitar falsos positivos
+    mom3 = (float(c.iloc[-1]) - float(c.iloc[-4])) / float(c.iloc[-4]) if len(c) >= 4 and float(c.iloc[-4]) > 0 else 0
+    rsi_now = float(calculate_rsi(c).iloc[-1])
+    momentum_forte = (
+        mom3 > 0.005           # +0.5% em 3 candles de 5min (15min total)
+        and rsi_now < 75       # sem sobrecompra extrema
+        and slope_ok           # slope da EMA20 não em colapso
+        and atr_ok             # volatilidade mínima presente
+    )
+
+    return criterio_principal or momentum_forte
 
 
 def is_market_weak(df: pd.DataFrame) -> bool:
@@ -1051,7 +1162,15 @@ def detect_pump(df: pd.DataFrame) -> bool:
     
     # RSI com fôlego (otimizado: 62)
     rsi_ok = rsi_val < 62  # ← OTIMIZADO
-    
+
+    # ── RSI agora é PRÉ-REQUISITO OBRIGATÓRIO, não conta na votação ─────────
+    if not rsi_ok:
+        logger.info(
+            f"🔍 PUMP early check: BLOQUEADO por RSI sem fôlego "
+            f"rsi={rsi_val:.1f} (>= 62) — não avalia demais condições"
+        )
+        return False
+
     # Preço saindo da banda média
     banda_ok = price > mid.iloc[-1] * 1.01
     
@@ -1059,16 +1178,17 @@ def detect_pump(df: pd.DataFrame) -> bool:
     bb_width = (upper.iloc[-1] - lower.iloc[-1]) / mid.iloc[-1] if mid.iloc[-1] > 0 else 0
     bb_width_prev = ((upper.iloc[-2] - lower.iloc[-2]) / mid.iloc[-2]) if len(mid) >= 2 and mid.iloc[-2] > 0 else bb_width
     bandas_contraindo = bb_width < bb_width_prev * 0.98
-    
-    condicoes = [aceleracao, volume_crescendo, momentum_positivo, rsi_ok, banda_ok, bandas_contraindo]
-    
+
+    condicoes = [aceleracao, volume_crescendo, momentum_positivo, banda_ok, bandas_contraindo]
+
     logger.info(
-        f"🔍 PUMP early check: acel={aceleracao} vol_cresc={volume_crescendo} "
-        f"mom={momentum:.4f}(ok={momentum_positivo}) rsi_ok={rsi_ok}({rsi_val:.1f}) "
-        f"banda_ok={banda_ok} bb_contraindo={bandas_contraindo} | total={sum(condicoes)}/6"
+        f"🔍 PUMP early check: rsi_ok={rsi_ok}({rsi_val:.1f}) [OBRIGATORIO-OK] | "
+        f"acel={aceleracao} vol_cresc={volume_crescendo} "
+        f"mom={momentum:.4f}(ok={momentum_positivo}) "
+        f"banda_ok={banda_ok} bb_contraindo={bandas_contraindo} | total={sum(condicoes)}/5"
     )
-    
-    return sum(condicoes) >= 3  # Mantém 3/6 (ótimo)
+
+    return sum(condicoes) >= 3  # 3 de 5 (RSI já passou como pré-requisito)
 
 
 def detect_breakout(df: pd.DataFrame, mtf: "MtfContext") -> tuple[bool, float]:
@@ -1296,12 +1416,51 @@ def run_bot() -> None:
     logger.info(
         f"⚙️  Risk:{RISK_PER_TRADE*100:.0f}% "
         f"Stop:{STOP_LOSS_PERCENT*100:.1f}% "
-        f"Trail:{TRAILING_STOP_PERCENT*100:.1f}% "
+        f"Trail(ativa em):{MIN_PROFIT_TO_TRAIL*100:.1f}% "
         f"Breakeven:+{BREAKEVEN_TRIGGER_PCT*100:.1f}% "
         f"MTF:1h+15min+5min"
     )
 
     last_ts = 0
+
+    def _get_current_atr(symbol: str, buy_price: float) -> tuple[float, float, bool]:
+        """
+        Retorna (atr_valor_absoluto, atr_pct, momentum_fraco) calculado sobre
+        os últimos candles. Usado pelo trigger dinâmico de breakeven e pelo
+        ratchet — mesma fonte de verdade, evita computar duas vezes por tick.
+        Fallback conservador: 0.5% do preço de compra se a busca falhar.
+
+        momentum_fraco: True se o preço ainda está subindo, mas o candle mais
+        recente andou bem menos que a média dos candles anteriores — sinal de
+        "subindo mas perdendo força" (desaceleração), mesmo sem ATR ter caído
+        (ATR mede volatilidade, não direção/força — os dois são diferentes).
+        """
+        atr_val = buy_price * 0.005  # fallback
+        momentum_fraco = False
+        try:
+            _c = fetch_candles(symbol, INTERVAL, 20)
+            if _c and len(_c) >= 15:
+                _df = pd.DataFrame(_c, columns=["ts", "open", "high", "low", "close", "volume", "x"])
+                for _col in ["high", "low", "close"]:
+                    _df[_col] = pd.to_numeric(_df[_col], errors="coerce")
+                _df.dropna(subset=["high", "low", "close"], inplace=True)
+                atr_val = float(calculate_atr(_df).iloc[-1])
+
+                closes = _df["close"].tail(MOMENTUM_WEAK_LOOKBACK + 1).values
+                if len(closes) >= MOMENTUM_WEAK_LOOKBACK + 1:
+                    moves = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+                    mom_atual  = moves[-1]
+                    mom_antes  = moves[:-1]
+                    media_antes = sum(mom_antes) / len(mom_antes) if mom_antes else 0.0
+                    # Ainda subindo (mom_atual > 0), mas claramente mais fraco
+                    # que a média anterior — desaceleração, não reversão.
+                    if mom_atual > 0 and media_antes > 0 and mom_atual < media_antes * MOMENTUM_WEAK_RATIO:
+                        momentum_fraco = True
+        except Exception as _e:
+            logger.warning(f"⚠️ ATR/momentum corrente {symbol}: {_e} — usando fallback")
+
+        atr_pct = (atr_val / buy_price) if buy_price > 0 else 0.0
+        return atr_val, atr_pct, momentum_fraco
 
     while True:
         
@@ -1336,16 +1495,105 @@ def run_bot() -> None:
                     pos["max_price"] = price
                     _save_single_position(symbol, pos)
 
-                # ── Breakeven em +0.9% ────────────────────────────────────────
-                if not pos.get("breakeven_active") and profit >= BREAKEVEN_TRIGGER_PCT:
+                # ── Guard de velocidade: reversão violenta entre ticks ────────
+                # O ratchet/trailing normal calcula distância com base em ATR
+                # (volatilidade MÉDIA recente) — bom pra ruído comum, mas não
+                # reage rápido o bastante a um candle de reversão em V muito
+                # mais violento que o normal (ex: pump que desaba quase todo
+                # de uma vez). Aqui comparamos preço deste tick com o do tick
+                # ANTERIOR (não com o topo) — se a queda entre os dois ticks
+                # for anormalmente rápida, sai imediatamente, sem esperar o
+                # stop calculado por ATR. MESMA ordem única de sempre, só
+                # dispara mais cedo — não adiciona taxa nenhuma.
+                _last_tick_price = pos.get("last_tick_price")
+                pos["last_tick_price"] = price
+                if _last_tick_price and _last_tick_price > 0:
+                    _tick_velocity = (price - _last_tick_price) / _last_tick_price
+                    if _tick_velocity <= -VELOCITY_CRASH_THRESHOLD:
+                        v_tag = "BREAKEVEN" if pos.get("breakeven_active") else "STOP"
+                        logger.warning(
+                            f"⚡🔻 VELOCITY CRASH {symbol} | queda de {_tick_velocity*100:.2f}% "
+                            f"entre ticks | saída imediata (não espera o stop {v_tag} calculado)"
+                        )
+                        ok, ep = place_sell_with_retry(symbol, pos["quantity"])
+                        if ok:
+                            pu = (ep - pos["buy_price"]) * pos["quantity"]
+                            pp = (ep / pos["buy_price"] - 1) * 100
+                            update_trade_result_db(
+                                trade_ref=pos["trade_ref"], user_id=CTX.user_id,
+                                pnl_pct=pp, pnl_usd=pu, exit_reason=f"VELOCITY_{v_tag}",
+                            )
+                            delete_position(CTX.user_id, symbol)
+                            positions.pop(symbol)
+                            if v_tag == "STOP":
+                                cooldown_until[symbol] = time.time() + COOLDOWN_AFTER_STOP
+                                _register_stop_penalty(symbol)
+                            else:
+                                cooldown_until[symbol] = time.time() + COOLDOWN_AFTER_BREAKEVEN
+                            logger.info(
+                                f"⚡ VELOCITY EXIT {symbol} @${ep:.2f} | {pp:+.2f}% | ${pu:+.2f}"
+                            )
+                        else:
+                            sync_position_with_exchange(symbol, positions)
+                        continue
+                _save_single_position(symbol, pos)
+
+                # ── Breakeven em trigger ADAPTATIVO por ATR + momentum ───────
+                # A BASE é o valor configurado pelo usuário (BREAKEVEN_TRIGGER_PCT,
+                # slider). O ATR modula essa base dentro de 60%–160%. Depois disso,
+                # se o preço estiver subindo mas COM MENOS FORÇA que os candles
+                # anteriores (momentum_fraco), aperta ainda mais o trigger —
+                # trava lucro mais cedo quando a subida já dá sinal de estar
+                # perdendo fôlego, sem precisar o usuário mexer no slider na mão.
+                _atr_val_be, _atr_pct_be, _momentum_fraco = _get_current_atr(symbol, pos["buy_price"])
+                _adjust = (_atr_pct_be / BREAKEVEN_ATR_REFERENCE_PCT) if BREAKEVEN_ATR_REFERENCE_PCT > 0 else 1.0
+                _adjust = max(BREAKEVEN_ATR_ADJUST_MIN, min(BREAKEVEN_ATR_ADJUST_MAX, _adjust))
+                breakeven_trigger_dyn = BREAKEVEN_TRIGGER_PCT * _adjust
+                if _momentum_fraco:
+                    breakeven_trigger_dyn *= MOMENTUM_WEAK_TRIGGER_ADJUST
+                breakeven_trigger_dyn = max(BREAKEVEN_TRIGGER_MIN_PCT,
+                                             min(BREAKEVEN_TRIGGER_MAX_PCT, breakeven_trigger_dyn))
+
+                if not pos.get("breakeven_active") and profit >= breakeven_trigger_dyn:
                     be_price = pos["buy_price"] * (1 + BREAKEVEN_FEE_BUFFER)
-                    pos["dynamic_stop"]     = be_price
-                    pos["breakeven_active"] = True
+                    pos["dynamic_stop"]        = be_price
+                    pos["breakeven_active"]    = True
+                    pos["breakeven_armed_price"] = price  # referência p/ buffer do ratchet
                     _save_single_position(symbol, pos)
                     logger.info(
-                        f"🔒 BREAKEVEN ativado {symbol} | "
+                        f"🔒 BREAKEVEN ativado {symbol} | trigger_din={breakeven_trigger_dyn*100:.2f}% "
+                        f"(atr%={_atr_pct_be*100:.2f}, momentum_fraco={_momentum_fraco}) | "
                         f"stop → ${be_price:.2f} (+{BREAKEVEN_FEE_BUFFER*100:.1f}%)"
                     )
+
+                # ── Ratchet: nível de breakeven SOBE com o preço, nunca desce ──
+                # Distância = max(ATR*multiplicador, piso mínimo %) — evita colchão
+                # minúsculo quando o mercado está com ATR muito baixo (o que causou
+                # venda prematura numa correção normal, sem reversão de tendência).
+                # Buffer de confirmação: só ratcheia de verdade depois que o preço já
+                # subiu BREAKEVEN_RATCHET_ARM_BUFFER_PCT além do preço de trigger —
+                # dá um respiro logo após o breakeven ativar. Momentum fraco aperta
+                # a distância também, mesma lógica do trigger acima.
+                if pos.get("breakeven_active"):
+                    floor_be   = pos["buy_price"] * (1 + BREAKEVEN_FEE_BUFFER)
+                    armed_from = pos.get("breakeven_armed_price", floor_be)
+
+                    if price >= armed_from * (1 + BREAKEVEN_RATCHET_ARM_BUFFER_PCT):
+                        atr_dist  = _atr_val_be * BREAKEVEN_RATCHET_ATR_MULTIPLIER
+                        min_dist  = pos["buy_price"] * BREAKEVEN_RATCHET_MIN_PCT
+                        distance  = max(atr_dist, min_dist)
+                        if _momentum_fraco:
+                            distance *= MOMENTUM_WEAK_RATCHET_ADJUST
+                        candidate = pos["max_price"] - distance
+                        new_dynamic_stop = max(pos.get("dynamic_stop", floor_be), candidate, floor_be)
+                        if new_dynamic_stop > pos.get("dynamic_stop", 0.0):
+                            pos["dynamic_stop"] = new_dynamic_stop
+                            _save_single_position(symbol, pos)
+                            logger.info(
+                                f"📈 BREAKEVEN subiu {symbol} → ${new_dynamic_stop:.2f} "
+                                f"(max=${pos['max_price']:.2f}, dist=${distance:.2f}, "
+                                f"momentum_fraco={_momentum_fraco})"
+                            )
 
                 # ── Stop: duas fases ───────────────────────────────────────────────────
                 fixed_stop   = pos["buy_price"] * (1 - STOP_LOSS_PERCENT)
@@ -1384,7 +1632,11 @@ def run_bot() -> None:
                             _register_stop_penalty(symbol)
                             logger.info(f"🛑 STOP {symbol} @${ep:.2f} | {pp:+.2f}% | ${pu:+.2f}")
                         else:
-                            logger.info(f"✅ BREAKEVEN EXIT {symbol} @${ep:.2f} | {pp:+.2f}% | ${pu:+.2f}")
+                            cooldown_until[symbol] = time.time() + COOLDOWN_AFTER_BREAKEVEN
+                            logger.info(
+                                f"✅ BREAKEVEN EXIT {symbol} @${ep:.2f} | {pp:+.2f}% | ${pu:+.2f} "
+                                f"| 🧊 cooldown {COOLDOWN_AFTER_BREAKEVEN}s"
+                            )
                     else:
                         sync_position_with_exchange(symbol, positions)
                     continue
@@ -1449,9 +1701,12 @@ def run_bot() -> None:
                     # O trail segue o topo máximo, recuando apenas a distância da volatilidade
                     trail = pos["max_price"] - atr_distance
                     
-                    # Mantém o Breakeven como piso de segurança (se já ativado)
+                    # Piso de segurança: nunca sai abaixo do breakeven (que agora
+                    # também sobe via ratchet). CORRIGIDO: era min(), o que travava
+                    # a saída no valor ANTIGO e fixo do breakeven mesmo com o trail
+                    # ATR mais alto — anulava o ganho do trailing pós-breakeven.
                     if pos.get("breakeven_active"):
-                        trail = min(trail, pos.get("dynamic_stop", 0.0))
+                        trail = max(trail, pos.get("dynamic_stop", 0.0))
                     
                     # ── Execução da Saída ─────────────────────────────────────
                     if price <= trail:
@@ -1555,7 +1810,15 @@ def run_bot() -> None:
                     continue
                 if not detect_pump(df_tick):
                     continue
-                # avoid_buying_top desativado no PUMP — trailing stop é a proteção
+                # avoid_buying_top REATIVADO: trailing stop protege DEPOIS da
+                # compra (limita perda), mas não evita comprar caro no início —
+                # são duas proteções diferentes, não substitutas. Foi
+                # justamente a ausência desta checagem que causou compra no
+                # topo do próprio pump que o bot acabara de vender via
+                # breakeven minutos antes.
+                if avoid_buying_top(df_tick):
+                    logger.info(f"🚫 TICK PUMP {symbol} bloqueado: preço distante da EMA20 (possível topo)")
+                    continue
 
                 # Reutiliza o MtfContext já cacheado pelo Comandante
                 mtf_tick = fetch_mtf_context(symbol)
@@ -1692,8 +1955,7 @@ def run_bot() -> None:
                         f"🤖 [Modo Comandante] {symbol} está em {trade_mode} "
                         f"(confiança={mode_conf:.0f}/100 | "
                         f"pesos PUMP={_mode_weights.get('PUMP',1):.2f} "
-                        f"REV={_mode_weights.get('REVERSAL',1):.2f} "
-                        f"BO={_mode_weights.get('BREAKOUT',1):.2f})"
+                        f"REV={_mode_weights.get('REVERSAL',1):.2f})"
                     )
 
                     # Atualiza cache do dashboard
@@ -1810,6 +2072,8 @@ def run_bot() -> None:
                             )
                         elif not _pump:
                             logger.info(f"⏳ PUMP {symbol} sinal não confirmado (early detection) — veja log detalhado acima")
+                        elif avoid_buying_top(df):
+                            logger.info(f"🚫 PUMP {symbol} bloqueado: preço distante da EMA20 (possível topo)")
                         else:
                             mtf_ok, mtf_reason = is_higher_tf_aligned(mtf, mode="PUMP")
                             if not mtf_ok:
@@ -1830,6 +2094,9 @@ def run_bot() -> None:
                             continue
 
                     # ── Sinal BREAKOUT ──────────────────────────────────────
+                    # BREAKOUT removido de definir_modo_operacional()/calcular_scores_modo() —
+                    # trade_mode nunca mais será "BREAKOUT". Bloco abaixo é inalcançável,
+                    # mantido apenas para referência caso o modo seja reativado no futuro.
                     if trade_mode == "BREAKOUT":
                         atr_val_now = atr_val
                         atr_pct_now = (atr_val_now / price * 100) if price > 0 else 0.0

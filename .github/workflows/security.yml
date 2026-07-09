@@ -1,0 +1,53 @@
+name: Security Audit
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  security-audit:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.x'
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pip-audit safety
+    
+    - name: Run pip-audit
+      run: pip-audit --format=json --output=pip-audit-report.json
+      
+    - name: Run safety check
+      run: safety check --full-report --json --output=safety-report.json
+      
+    - name: Upload reports
+      if: always()
+      uses: actions/upload-artifact@v3
+      with:
+        name: security-reports
+        path: |
+          pip-audit-report.json
+          safety-report.json
+    
+    - name: Fail if vulnerabilities found
+      run: |
+        if [ -f pip-audit-report.json ] && [ $(jq '.vulnerabilities | length' pip-audit-report.json) -gt 0 ]; then
+          echo "Vulnerabilities found in pip-audit!"
+          cat pip-audit-report.json
+          exit 1
+        fi
+        if [ -f safety-report.json ] && [ $(jq '.vulnerabilities | length' safety-report.json) -gt 0 ]; then
+          echo "Vulnerabilities found in safety check!"
+          cat safety-report.json
+          exit 1
+        fi

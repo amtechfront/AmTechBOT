@@ -32,7 +32,7 @@ from flask import (
     Flask, jsonify, redirect, render_template,
     request, send_from_directory, session, url_for,
 )
-from flask_bcrypt import Bcrypt
+from flask_bcrypt import Bcrypt  # mantido só para inicialização da extensão (compatibilidade)
 from flask_cors import CORS
 from flask_login import (
     LoginManager, UserMixin,
@@ -97,25 +97,52 @@ ENV_PATH = os.path.join(RAIZ_PROJETO, ".env")
 if os.path.exists(ENV_PATH):
     load_dotenv(ENV_PATH)
     
-ENCRYPTION_KEY = os.getenv("ENCRYPTION_KEY") 
-cipher = Fernet(ENCRYPTION_KEY.encode())
+ENCRYPTION_KEY = os.getenv("ENCRYPTION_KEY")
+if ENCRYPTION_KEY:
+    try:
+        cipher = Fernet(ENCRYPTION_KEY.encode())
+    except Exception as e:
+        raise RuntimeError(f"ENCRYPTION_KEY inválida no .env: {e}")
+else:
+    cipher = None
+    logging.warning("[security] ENCRYPTION_KEY não definida — TOTP encryption usando AES_KEY como fallback.")
 
 # ── FUNÇÕES DE SEGURANÇA (HELPER) ──────────────────────────────────────────────
 
+def _get_totp_cipher():
+    """Retorna cipher para TOTP — usa ENCRYPTION_KEY (Fernet) ou AES_KEY como fallback."""
+    if cipher:
+        return cipher
+    # Fallback: usa AES_KEY para cifrar TOTP via Fernet-compatible wrapper
+    from cryptography.fernet import Fernet
+    import base64
+    aes_key = os.getenv("AES_KEY", "").strip()
+    if aes_key:
+        # Deriva uma chave Fernet de 32 bytes a partir da AES_KEY
+        key_bytes = bytes.fromhex(aes_key[:64])
+        fernet_key = base64.urlsafe_b64encode(key_bytes)
+        return Fernet(fernet_key)
+    raise RuntimeError("Nenhuma chave disponível para cifrar TOTP secret.")
+
 def salvar_totp_seguro(user, secret_raw):
-    """Criptografa o segredo e salva no objeto do usuário."""
-    encrypted_secret = cipher.encrypt(secret_raw.encode()).decode()
+    """Criptografa o segredo TOTP e salva no banco."""
+    c = _get_totp_cipher()
+    encrypted_secret = c.encrypt(secret_raw.encode()).decode()
     user.totp_secret = encrypted_secret
     db.session.commit()
 
 def validar_totp_seguro(user, code):
-    """Descriptografa o segredo e valida o código do Google Authenticator."""
+    """Descriptografa o segredo TOTP e valida o código."""
     if not user.totp_secret:
         return False
-    # Descriptografa
-    decrypted_secret = cipher.decrypt(user.totp_secret.encode()).decode()
-    totp = pyotp.TOTP(decrypted_secret)
-    return totp.verify(code)
+    try:
+        c = _get_totp_cipher()
+        decrypted_secret = c.decrypt(user.totp_secret.encode()).decode()
+        totp = pyotp.TOTP(decrypted_secret)
+        return totp.verify(code, valid_window=1)  # aceita ±30s de drift
+    except Exception as e:
+        logger.error(f"[totp] Erro ao validar: {e}")
+        return False
 
 _balance_cache = {}
 CACHE_EXPIRATION = 30
@@ -198,7 +225,12 @@ app = Flask(
     static_folder=os.path.join(RAIZ_PROJETO, "static"),
 )
 
-app.secret_key = _load_or_create_secret()
+app.secret_key = os.getenv("FLASK_SECRET_KEY") or _load_or_create_secret()
+if not os.getenv("FLASK_SECRET_KEY"):
+    logger.warning(
+        "[security] FLASK_SECRET_KEY não definida no .env — usando arquivo local. "
+        "Defina FLASK_SECRET_KEY no .env para produção segura."
+    )
 
 app.config.update(
     SQLALCHEMY_DATABASE_URI        = f"sqlite:///{DB_PATH}",
@@ -246,6 +278,22 @@ db.init_app(app)
 bcrypt        = Bcrypt(app)
 login_manager = LoginManager(app)
 csrf          = CSRFProtect(app)
+
+from flask_wtf.csrf import CSRFError
+
+@app.errorhandler(CSRFError)
+def handle_csrf_error(e):
+    """
+    Sem isso, falha de CSRF (token expirado/ausente) retorna uma página HTML
+    de erro do Flask-WTF — que quebra qualquer fetch() do frontend esperando
+    JSON (erro confuso tipo "Unexpected token '<'"). Acontece principalmente
+    quando a aba fica aberta durante um restart do servidor (sessão antiga).
+    """
+    logger.warning(f"[csrf] falha: {e.description} | ip={request.remote_addr} | rota={request.path}")
+    return jsonify({
+        "ok": False,
+        "error": "Sessão expirada ou inválida. Recarregue a página (F5) e tente novamente.",
+    }), 400
 
 login_manager.login_view    = "login_page"
 login_manager.login_message = "Por favor, faça login para continuar."
@@ -300,17 +348,33 @@ class User(db.Model, UserMixin):
     # Configuração do bot (isolada por usuário)
     stop_loss           = db.Column(db.Float,   default=0.013)  # ← OTIMIZADO Monte Carlo
     min_profit_to_trail = db.Column(db.Float,   default=0.016)  # ← OTIMIZADO Monte Carlo
-    trailing_stop       = db.Column(db.Float,   default=0.008)
     tp_partial_pct      = db.Column(db.Float,   default=0.025)
     tp_partial_qty      = db.Column(db.Float,   default=0.50)
     risk_per_trade      = db.Column(db.Float,   default=0.95)
+    breakeven_trigger_pct = db.Column(db.Float, default=0.009)  # gatilho do breakeven (era hardcoded no bot_v6.py)
     bot_enabled         = db.Column(db.Integer, default=1)
 
     def set_password(self, raw: str) -> None:
-        self.password_hash = bcrypt.generate_password_hash(raw).decode("utf-8")
+        """Hash Argon2id + Pepper. Substitui bcrypt."""
+        from app.security import hash_password
+        self.password_hash = hash_password(raw)
 
     def check_password(self, raw: str) -> bool:
-        return bcrypt.check_password_hash(self.password_hash, raw)
+        """
+        Verifica senha com Argon2id.
+        Detecta hashes bcrypt legados e migra automaticamente após verificação.
+        """
+        from app.security import verify_password, needs_rehash, hash_password
+        ok = verify_password(raw, self.password_hash)
+        if ok and needs_rehash(self.password_hash):
+            # Migração transparente bcrypt → Argon2id
+            self.password_hash = hash_password(raw)
+            try:
+                db.session.commit()
+                logger.info(f"[auth] senha de '{self.username}' migrada para Argon2id")
+            except Exception:
+                db.session.rollback()
+        return ok
 
     def __repr__(self) -> str:
         return f"<User {self.username}>"
@@ -333,23 +397,97 @@ def _current_user() -> "User | None":
 
 
 def get_api_credentials(user_id: int) -> dict:
-    """Retorna as credenciais de API apenas se existirem no registro do usuário."""
+    """
+    Lê credenciais de API EXCLUSIVAMENTE da tabela api_credentials.
+    Fallback transparente para tabela users (legado) se não encontrar em api_credentials.
+    Ao encontrar credenciais legadas, migra automaticamente para api_credentials.
+    """
     user = db.session.get(User, int(user_id))
-    
-    # 1. Se o usuário não existe ou NÃO TEM CHAVES REGISTRADAS, retorna vazio.
-    # NUNCA busque chaves de outro lugar!
-    if not user or not user.api_key or not user.secret_key:
+    if not user:
         return {}
 
+    # ── 1. Tenta api_credentials (fonte primária) ─────────────────────────────
     try:
-        from app.security import decrypt_credential
-        api_key = decrypt_credential(user.api_key)
-        secret_key = decrypt_credential(user.secret_key)
+        row = db.session.execute(
+            db.text("SELECT api_key, secret_key FROM api_credentials WHERE user_id = :uid LIMIT 1"),
+            {"uid": user_id}
+        ).fetchone()
+        if row and row[0] and row[1]:
+            api_key    = decrypt_credential(row[0])
+            secret_key = decrypt_credential(row[1])
+            if api_key and secret_key:
+                return {"api_key": api_key, "secret_key": secret_key}
     except Exception as exc:
-        logger.warning(f"[credentials] decryption falhou para usuário {user_id}: {exc}")
-        return {} # Retorna vazio se a descriptografia falhar
-        
-    return {"api_key": api_key, "secret_key": secret_key}
+        logger.warning(f"[credentials] leitura de api_credentials falhou para user {user_id}: {exc}")
+
+    # ── 2. Fallback: tabela users (legado) ────────────────────────────────────
+    if user.api_key and user.secret_key:
+        try:
+            api_key    = decrypt_credential(user.api_key)
+            secret_key = decrypt_credential(user.secret_key)
+            if api_key and secret_key:
+                logger.info(f"[credentials] migrando user {user_id} de users → api_credentials")
+                # Migração automática
+                _upsert_api_credentials(user_id, user.api_key, user.secret_key)
+                return {"api_key": api_key, "secret_key": secret_key}
+        except Exception as exc:
+            logger.warning(f"[credentials] fallback users falhou para user {user_id}: {exc}")
+
+    return {}
+
+
+def log_api_usage(user_id: int, endpoint: str) -> None:
+    """
+    Registra metadados de uso de uma chamada que utilizou as credenciais de API
+    do usuário (endpoint, IP, user-agent, timestamp). NUNCA loga a chave em si.
+    Falha silenciosamente (não pode derrubar a request principal por causa de log).
+    """
+    try:
+        ip = request.headers.get("X-Forwarded-For", request.remote_addr) or "unknown"
+        ip = ip.split(",")[0].strip()
+        ua = (request.headers.get("User-Agent") or "unknown")[:255]
+        db.session.execute(
+            db.text("""INSERT INTO api_usage_log (user_id, endpoint, ip, user_agent)
+                       VALUES (:uid, :ep, :ip, :ua)"""),
+            {"uid": user_id, "ep": endpoint, "ip": ip, "ua": ua}
+        )
+        db.session.commit()
+    except Exception as exc:
+        logger.warning(f"[api_usage_log] falha ao registrar uso ({endpoint}) user {user_id}: {exc}")
+
+
+def _upsert_api_credentials(user_id: int, api_key_enc: str, secret_key_enc: str) -> None:
+    """
+    UPSERT na tabela api_credentials usando SQLAlchemy puro — sem imports de db_manager.
+    """
+    try:
+        existing = db.session.execute(
+            db.text("SELECT id FROM api_credentials WHERE user_id = :uid"),
+            {"uid": user_id}
+        ).fetchone()
+
+        if existing:
+            db.session.execute(
+                db.text("""
+                    UPDATE api_credentials
+                    SET api_key = :ak, secret_key = :sk, updated_at = CURRENT_TIMESTAMP
+                    WHERE user_id = :uid
+                """),
+                {"ak": api_key_enc, "sk": secret_key_enc, "uid": user_id}
+            )
+        else:
+            db.session.execute(
+                db.text("""
+                    INSERT INTO api_credentials (user_id, exchange, api_key, secret_key, created_at, updated_at)
+                    VALUES (:uid, 'coinex', :ak, :sk, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """),
+                {"uid": user_id, "ak": api_key_enc, "sk": secret_key_enc}
+            )
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        logger.error(f"[credentials] upsert falhou para user {user_id}: {exc}")
+        raise
 
 # Adicione esta rota logo depois, antes das suas rotas de página
 
@@ -399,8 +537,14 @@ except ImportError as e:
 # 🛡️  RATE LIMITING (Redis‑based)
 # ══════════════════════════════════════════════════════════════════════════════
 # Constantes (mantidas exatamente como estavam)
-MAX_ATTEMPTS          = 1999
-BLOCK_SECONDS         = 1
+MAX_ATTEMPTS  = 5    # tentativas antes do bloqueio
+BLOCK_SECONDS = 300  # 5 minutos de bloqueio
+# Bloqueio progressivo: 5 falhas→5min, 10 falhas→1h, 20 falhas→24h
+_PROGRESSIVE_BLOCKS = [
+    (5,  300),    # 5 tentativas → 5 min
+    (10, 3600),   # 10 tentativas → 1h
+    (20, 86400),  # 20 tentativas → 24h
+]
 
 # Chaves usadas no Redis
 #   login_attempts:<IP>   -> contador de tentativas (TTL = BLOCK_SECONDS)
@@ -429,11 +573,10 @@ def _is_rate_limited(ip: str) -> bool:
 
 def _register_failed(ip: str) -> None:
     """
-    Registra uma tentativa falhada. Quando o contador atinge MAX_ATTEMPTS,
-    coloca o IP em bloqueio por BLOCK_SECONDS segundos.
+    Registra tentativa falhada com bloqueio progressivo.
+    5 falhas → 5min | 10 falhas → 1h | 20 falhas → 24h
     """
     if not _redis_available():
-        # Fallback simples para evitar quebrar o sistema em ambientes de dev sem Redis.
         logger.warning("[rate‑limit] Redis indisponível – ignorando registro de falha.")
         return
     try:
@@ -441,15 +584,23 @@ def _register_failed(ip: str) -> None:
         block_key    = f"{BLOCK_KEY_PREFIX}{ip}"
 
         pipe = redis_client.pipeline()
-        pipe.incr(attempts_key)               # aumenta o contador
-        pipe.expire(attempts_key, BLOCK_SECONDS)  # garante que o contador some após o período
-        count, _ = pipe.execute()             # count = novo valor do contador
+        pipe.incr(attempts_key)
+        pipe.expire(attempts_key, 86400)  # conta por 24h
+        count, _ = pipe.execute()
 
-        if count >= MAX_ATTEMPTS:
-            # Define o bloqueio (se já existir, apenas renova o TTL)
-            redis_client.setex(block_key, BLOCK_SECONDS, "1")
-            logger.warning(f"[rate‑limit] IP {ip} bloqueado por {BLOCK_SECONDS}s após {count} tentativas.")
-    except RedisError as exc:  # pragma: no cover
+        # Determina tempo de bloqueio progressivo
+        block_secs = 0
+        for threshold, duration in _PROGRESSIVE_BLOCKS:
+            if count >= threshold:
+                block_secs = duration
+
+        if block_secs > 0:
+            redis_client.setex(block_key, block_secs, "1")
+            logger.warning(
+                f"[rate‑limit] IP {ip} bloqueado por {block_secs}s "
+                f"após {count} tentativas."
+            )
+    except RedisError as exc:
         logger.warning(f"[rate‑limit] Erro ao registrar falha para {ip}: {exc}")
 
 def _register_success(ip: str) -> None:
@@ -733,12 +884,17 @@ def auth_login():
 
         # VERIFICAÇÃO 2FA: Se o usuário tiver um segredo, não logamos ainda!
         if user.totp_secret:
-            session["pending_2fa_user"] = username  # Armazena o user para a verificação
+            # NÃO chamamos session.clear() aqui — invalidaria o CSRF token
+            # que a página de 2FA (mesma sessão, sem reload) precisa reenviar.
+            # A regeneração de sessão acontece no login definitivo (após 2FA OK).
+            session["pending_2fa_user"] = username
+            session["pending_2fa_ts"]   = time.time()  # TTL de 2 minutos
             logger.info(f"[auth] 2FA pendente para: {_log_safe(username)}")
             return jsonify({"ok": True, "require_2fa": True})
 
         # FLUXO DE LOGIN NORMAL (Sem 2FA) — só permitido para não-admins
-        login_user(user, remember=True, duration=timedelta(hours=8))
+        session.clear()  # session regeneration — evita session fixation
+        login_user(user, remember=False, duration=timedelta(hours=8))
         session["logged_in"] = True
         session["username"]  = username
         session.permanent    = True
@@ -763,6 +919,7 @@ def auth_login():
 
 
 @app.route("/auth/register", methods=["POST"])
+@rate_limit(limit=5, per=300)  # 5 cadastros a cada 5 min por IP — evita spam/fuzzing automatizado
 def auth_register():
     data     = request.get_json(force=True) or {}
     username = data.get("username", "").strip()
@@ -775,6 +932,12 @@ def auth_register():
     # ── Validações de campo ──────────────────────────────────────────────
     if not username or not password:
         return jsonify({"ok": False, "error": "Campos obrigatórios."}), 400
+    # SEGURANÇA: username vira parte de caminho de arquivo em outros pontos
+    # do sistema (ex.: bot_{username}.log em /api/logs, args do bot_watcher).
+    # Sem essa validação, um username tipo "../../etc/passwd" habilitaria
+    # path traversal. Só permite letras, números, underscore e hífen.
+    if not re.match(r'^[A-Za-z0-9_-]{3,32}$', username):
+        return jsonify({"ok": False, "error": "Username deve ter 3-32 caracteres: apenas letras, números, underscore (_) e hífen (-)."}), 400
     if email and "@" not in email:
         return jsonify({"ok": False, "error": "E-mail inválido."}), 400
 
@@ -914,27 +1077,32 @@ def confirm_mfa_required():
 
 @app.route('/auth/mfa/verify-login', methods=['POST'])
 def verify_login_2fa():
-    # 1. Pega o código enviado pelo usuário no input que criamos no HTML
-    code = request.json.get('code')
-    
-    # 2. Recupera o nome de usuário que está "esperando" na sessão
+    code     = request.json.get('code', '').strip()
     username = session.get('pending_2fa_user')
-    if not username:
-        return jsonify({"ok": False, "error": "Sessão expirada"})
-        
-    # 3. Busca o usuário no banco
+    ts       = session.get('pending_2fa_ts', 0)
+
+    # TTL de 2 minutos — evita sessão 2FA pendente indefinida
+    if not username or (time.time() - ts) > 120:
+        session.pop('pending_2fa_user', None)
+        session.pop('pending_2fa_ts',   None)
+        return jsonify({"ok": False, "error": "Sessão expirada. Faça login novamente."}), 401
+
+    if not code or len(code) != 6 or not code.isdigit():
+        return jsonify({"ok": False, "error": "Código deve ter 6 dígitos."}), 400
+
     user = db.session.execute(db.select(User).filter_by(username=username)).scalar_one_or_none()
-    
-    # 4. Usa a função que criamos para validar o código (já descriptografa o segredo)
+
     if user and validar_totp_seguro(user, code):
-        login_user(user, remember=True, duration=timedelta(hours=8))
+        # Session regeneration — nova sessão após 2FA bem-sucedido
+        session.clear()
+        login_user(user, remember=False, duration=timedelta(hours=8))
         session["logged_in"] = True
         session["username"]  = user.username
         session.permanent    = True
-        session.pop("pending_2fa_user", None)
+        logger.info(f"[auth] 2FA OK: {_log_safe(username)}")
         return jsonify({"ok": True, "redirect": url_for("index")})
 
-    # ← CORRIGIDO: retorno explícito em caso de falha (evita HTTP 500)
+    logger.warning(f"[auth] 2FA falhou para: {_log_safe(username)}")
     return jsonify({"ok": False, "error": "Código inválido ou expirado."}), 401
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -947,9 +1115,20 @@ def api_me():
     user = _current_user()
     if not user:
         return jsonify({"error": "Usuário não encontrado."}), 404
+
+    has_api = False
+    try:
+        row = db.session.execute(
+            db.text("SELECT api_key FROM api_credentials WHERE user_id = :uid LIMIT 1"),
+            {"uid": user.id}
+        ).fetchone()
+        has_api = bool(row and row[0])
+    except Exception:
+        has_api = bool(user.api_key)  # fallback legado
+
     return jsonify({
         "username":   user.username,
-        "has_api":    bool(user.api_key),
+        "has_api":    has_api,
         "is_admin":   user.is_admin,
         "created_at": user.created_at.isoformat() if user.created_at else None,
     })
@@ -960,18 +1139,90 @@ def api_me():
 @rate_limit(limit=60, per=60)
 def get_credentials():
     user = _current_user()
-    if not user or not user.api_key:
+    if not user:
         return jsonify({
             "has_api_key": False, "has_secret_key": False, "exchange": "coinex",
-            "has_2fa": bool(user and user.totp_secret),
+            "has_2fa": False,
         })
-    api_key    = decrypt_credential(user.api_key)
-    secret_key = decrypt_credential(user.secret_key or "")
+
+    # Verifica se tem credenciais em api_credentials (fonte primária)
+    has_creds  = False
+    updated_at = None
+    try:
+        row = db.session.execute(
+            db.text("""SELECT api_key, secret_key, updated_at FROM api_credentials
+                       WHERE user_id = :uid
+                       ORDER BY updated_at DESC
+                       LIMIT 1"""),
+            {"uid": user.id}
+        ).fetchone()
+        if row and row[0] and row[1]:
+            has_creds  = True
+            updated_at = row[2]
+    except Exception:
+        # Fallback para tabela users legada
+        has_creds = bool(user.api_key and user.secret_key)
+
     return jsonify({
-        "has_api_key":    bool(api_key),
-        "has_secret_key": bool(secret_key),
+        "has_api_key":    has_creds,
+        "has_secret_key": has_creds,
         "exchange": "coinex",
         "has_2fa": bool(user.totp_secret),
+        "updated_at": updated_at,  # ISO string ou None — usado pelo /api/credentials/age
+    })
+
+
+# ── Idade das credenciais / aviso de rotação ───────────────────────────────
+CREDENTIAL_ROTATION_WARN_DAYS = 60
+
+@app.route("/api/credentials/age", methods=["GET"])
+@scoped_to_user
+@rate_limit(limit=60, per=60)
+def credentials_age():
+    """
+    Retorna há quantos dias as credenciais de API foram atualizadas
+    pela última vez, e se já passou do limite recomendado de rotação.
+    """
+    user = _current_user()
+    if not user:
+        return jsonify({"has_api_key": False, "days_since_rotation": None,
+                         "rotation_due": False, "warn_days": CREDENTIAL_ROTATION_WARN_DAYS})
+
+    try:
+        row = db.session.execute(
+            db.text("""SELECT updated_at FROM api_credentials
+                       WHERE user_id = :uid
+                       ORDER BY updated_at DESC
+                       LIMIT 1"""),
+            {"uid": user.id}
+        ).fetchone()
+    except Exception as exc:
+        logger.warning(f"[credentials] falha ao checar idade das chaves de {user.username}: {exc}")
+        return jsonify({"has_api_key": False, "days_since_rotation": None,
+                         "rotation_due": False, "warn_days": CREDENTIAL_ROTATION_WARN_DAYS}), 200
+
+    if not row or not row[0]:
+        return jsonify({"has_api_key": False, "days_since_rotation": None,
+                         "rotation_due": False, "warn_days": CREDENTIAL_ROTATION_WARN_DAYS})
+
+    updated_at = row[0]
+    if isinstance(updated_at, str):
+        try:
+            updated_at = datetime.fromisoformat(updated_at)
+        except ValueError:
+            updated_at = datetime.strptime(updated_at, "%Y-%m-%d %H:%M:%S")
+
+    # datetime.utcnow() está deprecated (Python 3.12+) — usamos now(timezone.utc)
+    # e removemos o tzinfo pra manter compatível com o timestamp naive que o
+    # SQLite grava via CURRENT_TIMESTAMP (senão dá TypeError na subtração).
+    days_since = (datetime.now(timezone.utc).replace(tzinfo=None) - updated_at).days
+
+    return jsonify({
+        "has_api_key":         True,
+        "days_since_rotation": days_since,
+        "rotation_due":        days_since >= CREDENTIAL_ROTATION_WARN_DAYS,
+        "warn_days":           CREDENTIAL_ROTATION_WARN_DAYS,
+        "updated_at":          updated_at.isoformat(),
     })
 
 
@@ -988,22 +1239,183 @@ def save_credentials():
     if not user:
         return jsonify({"ok": False, "error": "Usuário não encontrado."}), 404
 
-    # SEGURANÇA: se o usuário tem 2FA configurado, exige o código para
-    # alterar credenciais. Sem isso, um cookie de sessão roubado bastaria
-    # para trocar as API keys e desviar o bot para outra conta CoinEx.
-    # Se o usuário NÃO tem 2FA ativo, permite normalmente (não bloqueia
-    # quem ainda não configurou — mesmo critério usado no login).
+    # 2FA protection (unchanged)
     if user.totp_secret:
         totp_token = raw.get("totp_token")
         if not totp_token or not validar_totp_seguro(user, totp_token):
             logger.warning(f"[credentials] tentativa de alterar chaves sem 2FA válido: {user.username}")
             return jsonify({"ok": False, "error": "Código 2FA inválido ou ausente."}), 401
 
-    user.api_key    = encrypt_credential(data["api_key"])
-    user.secret_key = encrypt_credential(data["secret_key"])
-    db.session.commit()
+    # encrypt credentials
+    api_key_enc    = encrypt_credential(data["api_key"])
+    secret_key_enc = encrypt_credential(data["secret_key"])
+
+    # UPSERT em api_credentials via SQLAlchemy puro (sem import de db_manager)
+    try:
+        _upsert_api_credentials(user.id, api_key_enc, secret_key_enc)
+    except Exception as exc:
+        logger.error(f"[credentials] falha ao salvar para {user.username}: {exc}")
+        return jsonify({"ok": False, "error": "Erro interno ao salvar credenciais."}), 500
+
     logger.info(f"[credentials] chaves atualizadas: {user.username}")
     return jsonify({"ok": True, "message": "Chaves salvas com sucesso."})
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 🎫 SUPORTE — TICKETS
+# ══════════════════════════════════════════════════════════════════════════════
+
+@app.route("/api/admin/tickets", methods=["GET"])
+@login_required
+@rate_limit(limit=60, per=60)
+def admin_list_tickets():
+    """Lista todos os tickets de todos os usuários — só admin."""
+    user = _current_user()
+    if not user or not user.is_admin:
+        return jsonify({"ok": False, "error": "Acesso negado."}), 403
+
+    from app.database.db_manager import get_tickets
+    status_filter = request.args.get("status") or None
+    tickets = get_tickets(user_id=None, status=status_filter, limit=500)
+    return jsonify({"ok": True, "tickets": tickets})
+
+
+@app.route("/api/tickets", methods=["GET"])
+@login_required
+@rate_limit(limit=60, per=60)
+def list_my_tickets():
+    """Lista os tickets do usuário logado."""
+    user = _current_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Usuário não encontrado."}), 404
+
+    from app.database.db_manager import get_tickets
+    tickets = get_tickets(user_id=user.id)
+    return jsonify({"ok": True, "tickets": tickets})
+
+
+@app.route("/api/tickets", methods=["POST"])
+@login_required
+@rate_limit(limit=10, per=300)  # 10 tickets a cada 5 min — evita spam
+def create_my_ticket():
+    """Cria um novo ticket de suporte."""
+    user = _current_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Usuário não encontrado."}), 404
+
+    data = request.get_json(force=True) or {}
+    subject  = str(data.get("subject", "")).strip()
+    message  = str(data.get("message", "")).strip()
+    category = str(data.get("category", "outro")).strip()
+    priority = str(data.get("priority", "normal")).strip()
+
+    if not subject or len(subject) < 3:
+        return jsonify({"ok": False, "error": "Assunto deve ter pelo menos 3 caracteres."}), 400
+    if not message or len(message) < 10:
+        return jsonify({"ok": False, "error": "Descreva o problema com pelo menos 10 caracteres."}), 400
+    if len(subject) > 200:
+        return jsonify({"ok": False, "error": "Assunto muito longo (máximo 200 caracteres)."}), 400
+    if len(message) > 5000:
+        return jsonify({"ok": False, "error": "Mensagem muito longa (máximo 5000 caracteres)."}), 400
+
+    from app.database.db_manager import create_ticket, TICKET_CATEGORIES
+    if category not in TICKET_CATEGORIES:
+        category = "outro"
+
+    ticket_id = create_ticket(
+        user_id=user.id, subject=subject, message=message,
+        category=category, priority=priority if priority in ("baixa","normal","alta") else "normal"
+    )
+    logger.info(f"[ticket] novo ticket #{ticket_id} criado por {user.username}")
+    return jsonify({"ok": True, "ticket_id": ticket_id, "message": "Ticket criado com sucesso. Nossa equipe vai responder em breve."})
+
+
+@app.route("/api/tickets/<int:ticket_id>", methods=["GET"])
+@login_required
+@rate_limit(limit=60, per=60)
+def get_my_ticket(ticket_id: int):
+    """Retorna um ticket específico com a thread de mensagens — só o dono ou admin."""
+    user = _current_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Usuário não encontrado."}), 404
+
+    from app.database.db_manager import get_ticket
+    ticket = get_ticket(ticket_id)
+    if not ticket:
+        return jsonify({"ok": False, "error": "Ticket não encontrado."}), 404
+
+    if ticket["user_id"] != user.id and not user.is_admin:
+        logger.warning(f"[ticket] tentativa de acesso indevido ao ticket #{ticket_id} por {user.username}")
+        return jsonify({"ok": False, "error": "Acesso negado."}), 403
+
+    return jsonify({"ok": True, "ticket": ticket})
+
+
+@app.route("/api/tickets/<int:ticket_id>/reply", methods=["POST"])
+@login_required
+@rate_limit(limit=30, per=60)
+def reply_my_ticket(ticket_id: int):
+    """Adiciona uma resposta a um ticket — usuário só pode responder o próprio ticket."""
+    user = _current_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Usuário não encontrado."}), 404
+
+    from app.database.db_manager import get_ticket, add_ticket_message
+    ticket = get_ticket(ticket_id)
+    if not ticket:
+        return jsonify({"ok": False, "error": "Ticket não encontrado."}), 404
+
+    if ticket["user_id"] != user.id and not user.is_admin:
+        return jsonify({"ok": False, "error": "Acesso negado."}), 403
+
+    data = request.get_json(force=True) or {}
+    message = str(data.get("message", "")).strip()
+    if not message or len(message) < 2:
+        return jsonify({"ok": False, "error": "Mensagem vazia."}), 400
+    if len(message) > 5000:
+        return jsonify({"ok": False, "error": "Mensagem muito longa."}), 400
+
+    add_ticket_message(ticket_id, user.id, message, is_admin=user.is_admin)
+    return jsonify({"ok": True, "message": "Resposta enviada."})
+
+
+@app.route("/api/tickets/<int:ticket_id>", methods=["DELETE"])
+@login_required
+@rate_limit(limit=20, per=60)
+def delete_my_ticket(ticket_id: int):
+    """Exclui um ticket — usuário só pode excluir o próprio (ou admin, qualquer um)."""
+    user = _current_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Usuário não encontrado."}), 404
+
+    from app.database.db_manager import get_ticket, delete_ticket
+    ticket = get_ticket(ticket_id)
+    if not ticket:
+        return jsonify({"ok": False, "error": "Ticket não encontrado."}), 404
+
+    if ticket["user_id"] != user.id and not user.is_admin:
+        logger.warning(f"[ticket] tentativa de exclusão indevida do ticket #{ticket_id} por {user.username}")
+        return jsonify({"ok": False, "error": "Acesso negado."}), 403
+
+    delete_ticket(ticket_id)
+    logger.info(f"[ticket] #{ticket_id} excluído por {user.username}")
+    return jsonify({"ok": True, "message": "Ticket excluído."})
+
+
+@app.route("/api/tickets/categories", methods=["GET"])
+@login_required
+def get_ticket_categories():
+    """Retorna as categorias disponíveis para o formulário de ticket."""
+    from app.database.db_manager import TICKET_CATEGORIES
+    labels = {
+        "bug":        "🐛 Bug / Erro no sistema",
+        "duvida":     "❓ Dúvida sobre o uso",
+        "financeiro": "💰 Questão financeira / trade",
+        "seguranca":  "🔒 Segurança da conta",
+        "sugestao":   "💡 Sugestão de melhoria",
+        "outro":      "📋 Outro assunto",
+    }
+    return jsonify({"ok": True, "categories": [{"value": c, "label": labels.get(c, c)} for c in TICKET_CATEGORIES]})
+
 
 @app.route("/api/balance")
 @login_required 
@@ -1025,6 +1437,7 @@ def api_balance():
         try:
             balance = get_balance(creds["api_key"], creds["secret_key"], "USDT")
             balance = float(balance) if balance is not None else 0.0
+            log_api_usage(user_id, "/api/balance")
         except Exception as e:
             logger.error(f"[api/balance] Erro para user {user_id}: {e}")
     
@@ -1127,12 +1540,12 @@ def api_config_get():
     if not user:
         return jsonify({}), 404
     return jsonify({
-        "stop_loss":           user.stop_loss,
-        "min_profit_to_trail": user.min_profit_to_trail,
-        "trailing_stop":       user.trailing_stop,
-        "tp_partial_pct":      user.tp_partial_pct,
-        "tp_partial_qty":      user.tp_partial_qty,
-        "risk_per_trade":      user.risk_per_trade,
+        "stop_loss":            user.stop_loss,
+        "min_profit_to_trail":  user.min_profit_to_trail,
+        "tp_partial_pct":       user.tp_partial_pct,
+        "tp_partial_qty":       user.tp_partial_qty,
+        "risk_per_trade":       user.risk_per_trade,
+        "breakeven_trigger_pct":user.breakeven_trigger_pct,
     })
 
 
@@ -1149,12 +1562,12 @@ def api_config_post():
     if not user:
         return jsonify({"ok": False, "error": "Usuário não encontrado."}), 404
 
-    user.stop_loss           = float(cfg.get("stop_loss",           user.stop_loss))
-    user.min_profit_to_trail = float(cfg.get("min_profit_to_trail", user.min_profit_to_trail))
-    user.trailing_stop       = float(cfg.get("trailing_stop",       user.trailing_stop))
-    user.tp_partial_pct      = float(cfg.get("tp_partial_pct",      user.tp_partial_pct))
-    user.tp_partial_qty      = float(cfg.get("tp_partial_qty",      user.tp_partial_qty))
-    user.risk_per_trade      = float(cfg.get("risk_per_trade",      user.risk_per_trade))
+    user.stop_loss             = float(cfg.get("stop_loss",             user.stop_loss))
+    user.min_profit_to_trail   = float(cfg.get("min_profit_to_trail",   user.min_profit_to_trail))
+    user.tp_partial_pct        = float(cfg.get("tp_partial_pct",        user.tp_partial_pct))
+    user.tp_partial_qty        = float(cfg.get("tp_partial_qty",        user.tp_partial_qty))
+    user.risk_per_trade        = float(cfg.get("risk_per_trade",        user.risk_per_trade))
+    user.breakeven_trigger_pct = float(cfg.get("breakeven_trigger_pct", user.breakeven_trigger_pct))
     db.session.commit()
     logger.info(f"[config] salvo para {user.username}: {cfg}")
     return jsonify({"ok": True, "config": cfg})
@@ -1405,13 +1818,18 @@ def api_test_connection():
     BUG CORRIGIDO: rota era chamada no dashboard.js mas não existia no server → 404.
     """
     user = _current_user()
-    if not user or not user.api_key:
+    if not user:
+        return jsonify({"ok": False, "message": "Usuário não autenticado."}), 401
+
+    creds = get_api_credentials(user.id)
+    if not creds or not creds.get("api_key"):
         return jsonify({"ok": False, "message": "Credenciais não configuradas."}), 400
 
     try:
-        api_k = decrypt_credential(user.api_key)
-        api_s = decrypt_credential(user.secret_key or "")
+        api_k = creds["api_key"]
+        api_s = creds.get("secret_key", "")
         balance = get_balance(api_k, api_s, "USDT")
+        log_api_usage(user.id, "/api/test-connection")
         return jsonify({
             "ok":      True,
             "message": f"Conexão OK! Saldo USDT: {float(balance or 0):.2f}",
@@ -1425,7 +1843,14 @@ def api_test_connection():
 @login_required
 @rate_limit(limit=30, per=60)
 def api_market():
+    # SEGURANÇA: sistema opera exclusivamente ETH/USDT — não há motivo de
+    # negócio para aceitar qualquer string aqui. Reduz a superfície de
+    # ataque contra fetch_market_intelligence() (coinex_api.py), que não
+    # temos como auditar o parsing interno de `market` neste momento.
+    ALLOWED_MARKETS = {"ETHUSDT"}
     market = request.args.get("market", "ETHUSDT").upper()
+    if market not in ALLOWED_MARKETS:
+        return jsonify({"error": "Mercado não suportado."}), 400
     return jsonify(fetch_market_intelligence(market))
 
 
@@ -1480,7 +1905,81 @@ def index():
 
 with app.app_context():
     db.create_all()
-    
+    # Migração: adiciona breakeven_trigger_pct em bancos já existentes
+    # (db.create_all() só cria tabelas novas, não adiciona colunas em tabelas
+    # já existentes). trailing_stop foi removida do model mas a coluna antiga
+    # permanece no banco sem uso — não precisa de DROP, é inofensiva.
+    try:
+        db.session.execute(db.text(
+            "ALTER TABLE users ADD COLUMN breakeven_trigger_pct REAL DEFAULT 0.009"
+        ))
+        db.session.commit()
+        logger.info("[db] coluna breakeven_trigger_pct adicionada.")
+    except Exception:
+        db.session.rollback()  # coluna já existe — normal em execuções subsequentes
+    # Garante que a tabela api_credentials existe (pode não estar no model SQLAlchemy)
+    try:
+        db.session.execute(db.text("""
+            CREATE TABLE IF NOT EXISTS api_credentials (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id    INTEGER NOT NULL UNIQUE,
+                exchange   TEXT    NOT NULL DEFAULT 'coinex',
+                api_key    TEXT    NOT NULL,
+                secret_key TEXT    NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """))
+        db.session.commit()
+    except Exception as _e:
+        logger.warning(f"[db] api_credentials table check: {_e}")
+    # Garante que a tabela api_usage_log existe — registra USO das chaves,
+    # nunca as chaves em si (recomendação #3 da auditoria de segurança).
+    try:
+        db.session.execute(db.text("""
+            CREATE TABLE IF NOT EXISTS api_usage_log (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id    INTEGER NOT NULL,
+                endpoint   TEXT    NOT NULL,
+                ip         TEXT,
+                user_agent TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """))
+        db.session.execute(db.text("""
+            CREATE INDEX IF NOT EXISTS idx_api_usage_log_user_created
+            ON api_usage_log (user_id, created_at DESC)
+        """))
+        db.session.commit()
+    except Exception as _e:
+        logger.warning(f"[db] api_usage_log table check: {_e}")
+    # Garante que a tabela honeypot_hits existe — registra tentativas de
+    # acesso às rotas-isca (honeypot_bp), usadas para detectar scanners/bots.
+    try:
+        db.session.execute(db.text("""
+            CREATE TABLE IF NOT EXISTS honeypot_hits (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                ip         TEXT,
+                path       TEXT    NOT NULL,
+                user_agent TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """))
+        db.session.execute(db.text("""
+            CREATE INDEX IF NOT EXISTS idx_honeypot_hits_created
+            ON honeypot_hits (created_at DESC)
+        """))
+        db.session.commit()
+    except Exception as _e:
+        logger.warning(f"[db] honeypot_hits table check: {_e}")
+    # Valida configuração de segurança na inicialização
+    from app.security import validate_security_config
+    _sec_issues = validate_security_config()
+    if any("CRÍTICO" in i for i in _sec_issues):
+        logger.critical("[security] Problemas críticos de segurança detectados na inicialização!")
+
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1490,6 +1989,9 @@ with app.app_context():
 from app.dashboard.admin_routes import admin_bp, register_error_handlers
 app.register_blueprint(admin_bp)
 register_error_handlers(app)
+
+from app.dashboard.honeypot_routes import honeypot_bp
+app.register_blueprint(honeypot_bp)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

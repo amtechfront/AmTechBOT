@@ -170,6 +170,42 @@ def init_db() -> None:
         created_at           TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
         last_login           TEXT
     );
+    CREATE TABLE IF NOT EXISTS api_credentials (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id        INTEGER NOT NULL UNIQUE,
+        exchange       TEXT    NOT NULL DEFAULT 'coinex',
+        api_key        TEXT    NOT NULL,
+        secret_key     TEXT    NOT NULL,
+        created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS support_tickets (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id      INTEGER NOT NULL,
+        subject      TEXT    NOT NULL,
+        category     TEXT    NOT NULL DEFAULT 'outro',
+        status       TEXT    NOT NULL DEFAULT 'aberto' CHECK(status IN ('aberto','em_andamento','resolvido','fechado')),
+        priority     TEXT    NOT NULL DEFAULT 'normal' CHECK(priority IN ('baixa','normal','alta','urgente')),
+        created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        updated_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_tickets_user   ON support_tickets(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tickets_status ON support_tickets(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS ticket_messages (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        ticket_id   INTEGER NOT NULL,
+        sender_id   INTEGER NOT NULL,
+        is_admin    INTEGER NOT NULL DEFAULT 0,
+        message     TEXT    NOT NULL,
+        created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        FOREIGN KEY (ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE,
+        FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_ticket_msgs ON ticket_messages(ticket_id, created_at ASC);
     """
     with _write_lock, _get_conn() as conn:
         conn.executescript(ddl)
@@ -180,6 +216,20 @@ def init_db() -> None:
     _safe_alter("users",     "is_active INTEGER NOT NULL DEFAULT 1")
     _safe_alter("users",     "stop_loss REAL NOT NULL DEFAULT 0.013")
     _safe_alter("users",     "min_profit_to_trail REAL NOT NULL DEFAULT 0.016")
+
+    # Deduplicação api_credentials — mantém apenas a linha mais recente por user_id
+    # Necessário porque versões anteriores faziam INSERT sem checar existência
+    try:
+        with _write_lock, _get_conn() as conn:
+            conn.executescript("""
+                DELETE FROM api_credentials
+                WHERE id NOT IN (
+                    SELECT MAX(id) FROM api_credentials GROUP BY user_id
+                );
+            """)
+        log.info("DB: deduplicação de api_credentials concluída.")
+    except Exception as _e:
+        log.warning(f"DB: deduplicação api_credentials ignorada: {_e}")
     _safe_alter("trades",    "user_id INTEGER")
     _safe_alter("trades",    "adx REAL NOT NULL DEFAULT 0.0")          # registra ADX no momento do trade
     _safe_alter("trades",    "bb_upper REAL NOT NULL DEFAULT 0.0")     # banda superior — auditoria do critério PUMP
@@ -578,41 +628,178 @@ def update_last_login(username: str) -> None:
 
 def get_api_credentials(user_id: int) -> Optional[dict]:
     """
-    Retorna credenciais descriptografadas do usuário.
-    Tenta primeiro em api_credentials (tabela dedicada).
-    Fallback para users.api_key (onde o dashboard_server.py salva).
+    Retorna credenciais descriptografadas do usuário da tabela api_credentials.
+    Sempre pega a linha mais recente (ORDER BY updated_at DESC) para evitar
+    retornar tokens legados/corrompidos em caso de duplicatas.
     """
     from app.security import decrypt_credential
     with _get_conn() as conn:
-        # Tentativa 1: tabela api_credentials dedicada
-        try:
-            row = conn.execute(
-                "SELECT api_key, secret_key FROM api_credentials WHERE user_id=?", (user_id,)
-            ).fetchone()
-            if row and row["api_key"]:
-                try:
-                    return {
-                        "api_key":    decrypt_credential(row["api_key"]),
-                        "secret_key": decrypt_credential(row["secret_key"] or ""),
-                    }
-                except Exception:
-                    pass
-        except Exception:
-            pass  # tabela api_credentials não existe
-
-        # Fallback: users.api_key (onde dashboard_server.py persiste as chaves)
         row = conn.execute(
-            "SELECT api_key, secret_key FROM users WHERE id=?", (user_id,)
+            """SELECT api_key, secret_key FROM api_credentials
+               WHERE user_id=?
+               ORDER BY updated_at DESC
+               LIMIT 1""",
+            (user_id,)
         ).fetchone()
-        if row and row["api_key"]:
-            try:
-                return {
-                    "api_key":    decrypt_credential(row["api_key"]),
-                    "secret_key": decrypt_credential(row["secret_key"] or ""),
-                }
-            except Exception:
+
+        if not row or not row["api_key"]:
+            return None
+
+        try:
+            api_key    = decrypt_credential(row["api_key"])
+            secret_key = decrypt_credential(row["secret_key"] or "")
+            if not api_key:
+                log.warning(f"[credentials] api_key vazia após decrypt para user {user_id}")
                 return None
-    return None
+            return {"api_key": api_key, "secret_key": secret_key}
+        except Exception as e:
+            log.warning(f"[credentials] falha ao descriptografar para user {user_id}: {e}")
+            return None
+
+
+# ══════════════════════════════════════════════════════════════
+# SUPORTE — TICKETS
+# ══════════════════════════════════════════════════════════════
+
+TICKET_CATEGORIES = ["bug", "duvida", "financeiro", "seguranca", "sugestao", "outro"]
+TICKET_STATUSES   = ["aberto", "em_andamento", "resolvido", "fechado"]
+TICKET_PRIORITIES = ["baixa", "normal", "alta", "urgente"]
+
+
+def create_ticket(user_id: int, subject: str, message: str,
+                   category: str = "outro", priority: str = "normal") -> int:
+    """
+    Cria um novo ticket de suporte com a primeira mensagem.
+    Retorna o id do ticket criado.
+    """
+    if category not in TICKET_CATEGORIES:
+        category = "outro"
+    if priority not in TICKET_PRIORITIES:
+        priority = "normal"
+
+    with _write_lock, _get_conn() as conn:
+        cur = conn.execute(
+            """INSERT INTO support_tickets (user_id, subject, category, priority)
+               VALUES (?, ?, ?, ?)""",
+            (user_id, subject.strip()[:200], category, priority)
+        )
+        ticket_id = cur.lastrowid
+        conn.execute(
+            """INSERT INTO ticket_messages (ticket_id, sender_id, is_admin, message)
+               VALUES (?, ?, 0, ?)""",
+            (ticket_id, user_id, message.strip())
+        )
+    log.info(f"[ticket] criado #{ticket_id} por user={user_id} categoria={category}")
+    return ticket_id
+
+
+def delete_ticket(ticket_id: int) -> bool:
+    """
+    Exclui um ticket e todas as suas mensagens.
+    A checagem de dono/admin é responsabilidade do caller (rota Flask) —
+    esta função só executa o delete, sem validar permissão.
+    Retorna True se algum ticket foi de fato excluído.
+    """
+    with _write_lock, _get_conn() as conn:
+        conn.execute("DELETE FROM ticket_messages WHERE ticket_id = ?", (ticket_id,))
+        cur = conn.execute("DELETE FROM support_tickets WHERE id = ?", (ticket_id,))
+        deleted = cur.rowcount > 0
+    if deleted:
+        log.info(f"[ticket] excluído #{ticket_id}")
+    return deleted
+
+
+def get_tickets(user_id: Optional[int] = None, status: Optional[str] = None,
+                 limit: int = 100) -> list[dict]:
+    """
+    Lista tickets. Se user_id for None, retorna de TODOS os usuários (uso admin).
+    Inclui username e contagem de mensagens não lidas pelo admin.
+    """
+    query = """
+        SELECT t.*, u.username,
+               (SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id = t.id) as msg_count,
+               (SELECT message FROM ticket_messages m WHERE m.ticket_id = t.id ORDER BY m.created_at DESC LIMIT 1) as last_message
+        FROM support_tickets t
+        JOIN users u ON u.id = t.user_id
+        WHERE 1=1
+    """
+    params = []
+    if user_id is not None:
+        query += " AND t.user_id = ?"
+        params.append(user_id)
+    if status is not None:
+        query += " AND t.status = ?"
+        params.append(status)
+    query += " ORDER BY CASE t.priority WHEN 'urgente' THEN 0 WHEN 'alta' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.updated_at DESC LIMIT ?"
+    params.append(limit)
+
+    with _get_conn() as conn:
+        rows = conn.execute(query, params).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_ticket(ticket_id: int) -> Optional[dict]:
+    """Retorna um ticket com todas as mensagens (thread completa)."""
+    with _get_conn() as conn:
+        ticket = conn.execute(
+            """SELECT t.*, u.username
+               FROM support_tickets t
+               JOIN users u ON u.id = t.user_id
+               WHERE t.id = ?""",
+            (ticket_id,)
+        ).fetchone()
+        if not ticket:
+            return None
+
+        messages = conn.execute(
+            """SELECT m.*, u.username as sender_username
+               FROM ticket_messages m
+               JOIN users u ON u.id = m.sender_id
+               WHERE m.ticket_id = ?
+               ORDER BY m.created_at ASC""",
+            (ticket_id,)
+        ).fetchall()
+
+        result = dict(ticket)
+        result["messages"] = [dict(m) for m in messages]
+        return result
+
+
+def add_ticket_message(ticket_id: int, sender_id: int, message: str, is_admin: bool = False) -> None:
+    """Adiciona uma mensagem a um ticket existente e atualiza o updated_at."""
+    with _write_lock, _get_conn() as conn:
+        conn.execute(
+            """INSERT INTO ticket_messages (ticket_id, sender_id, is_admin, message)
+               VALUES (?, ?, ?, ?)""",
+            (ticket_id, sender_id, int(is_admin), message.strip())
+        )
+        conn.execute(
+            "UPDATE support_tickets SET updated_at = ? WHERE id = ?",
+            (_now(), ticket_id)
+        )
+    log.info(f"[ticket] mensagem adicionada #{ticket_id} por user={sender_id} admin={is_admin}")
+
+
+def update_ticket_status(ticket_id: int, status: str) -> bool:
+    """Atualiza o status de um ticket. Retorna True se encontrou e atualizou."""
+    if status not in TICKET_STATUSES:
+        return False
+    with _write_lock, _get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE support_tickets SET status = ?, updated_at = ? WHERE id = ?",
+            (status, _now(), ticket_id)
+        )
+        return cur.rowcount > 0
+
+
+def get_open_tickets_count() -> int:
+    """Conta tickets não resolvidos (para badge no painel admin)."""
+    with _get_conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM support_tickets WHERE status IN ('aberto', 'em_andamento')"
+        ).fetchone()
+        return row[0] if row else 0
+
 
 #def migrate_to_multiuser(owner_username: str = "darkpsy") -> dict:
 #    """

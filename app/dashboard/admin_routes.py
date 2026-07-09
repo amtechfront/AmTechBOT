@@ -69,6 +69,108 @@ def _get_db():
 def _get_user_model():
     from app.dashboard.dashboard_server import User
     return User
+
+
+def _users_with_api_status(db, users) -> dict:
+    """
+    Retorna dict {user_id: bool} indicando se o usuário tem credenciais
+    válidas em api_credentials. Fonte de verdade ÚNICA — não usa users.api_key.
+    """
+    status = {}
+    try:
+        rows = db.session.execute(
+            db.text("SELECT user_id, api_key, secret_key FROM api_credentials")
+        ).fetchall()
+        for r in rows:
+            status[r[0]] = bool(r[1] and r[2])
+    except Exception as e:
+        log.warning("[admin] falha ao checar api_credentials: %s", e)
+    return status
+
+
+def _recent_honeypot_hits(db, limit: int = 20) -> list[dict]:
+    """
+    Retorna os últimos hits registrados nas rotas-isca (honeypot_bp).
+    Usado no card '🍯 Honeypot' do painel admin.
+    """
+    try:
+        rows = db.session.execute(
+            db.text("""SELECT ip, path, user_agent, created_at
+                       FROM honeypot_hits
+                       ORDER BY created_at DESC
+                       LIMIT :lim"""),
+            {"lim": limit}
+        ).fetchall()
+    except Exception as e:
+        log.warning("[admin] falha ao ler honeypot_hits: %s", e)
+        return []
+    return [
+        {"ip": r[0], "path": r[1], "user_agent": r[2], "created_at": r[3]}
+        for r in rows
+    ]
+
+
+def _honeypot_hits_count_24h(db) -> int:
+    try:
+        row = db.session.execute(
+            db.text("""SELECT COUNT(*) FROM honeypot_hits
+                       WHERE created_at >= datetime('now', '-1 day')""")
+        ).fetchone()
+        return int(row[0]) if row else 0
+    except Exception as e:
+        log.warning("[admin] falha ao contar honeypot_hits 24h: %s", e)
+        return 0
+
+
+def _user_has_api_credentials(db, user_id: int) -> bool:
+    """Verifica se um único usuário tem credenciais em api_credentials."""
+    try:
+        row = db.session.execute(
+            db.text("SELECT api_key, secret_key FROM api_credentials WHERE user_id = :uid LIMIT 1"),
+            {"uid": user_id}
+        ).fetchone()
+        return bool(row and row[0] and row[1])
+    except Exception as e:
+        log.warning("[admin] falha ao checar credenciais do user %s: %s", user_id, e)
+        return False
+
+import hashlib
+import hmac
+
+# ══════════════════════════════════════════════════════════════
+# SUPER-ADMIN — proteção com ADMIN_MASTER_KEY
+# ══════════════════════════════════════════════════════════════
+def _is_superadmin(user) -> bool:
+    """
+    Verifica se o usuário é o super-admin legítimo.
+    Requer DUAS condições simultâneas:
+      1. is_admin = 1 no banco
+      2. HMAC-SHA256(key=ADMIN_MASTER_KEY, msg=username) bate com admin_key_hash
+         do usuário (comparação em tempo constante) OU ADMIN_MASTER_KEY não
+         configurado E user.id == 1 (fallback dev)
+
+    NOTA DE SEGURANÇA: trocado de SHA-256(username:key) simples para
+    HMAC-SHA256(key, username). SHA-256 concatenado é vulnerável a ataques
+    de extensão de comprimento e, sem HMAC, um valor vazado do banco pode
+    ser atacado por força bruta em GPU sem nenhuma proteção adicional.
+    HMAC-SHA256 é a construção correta para autenticação com chave secreta.
+
+    IMPORTANTE — MIGRAÇÃO: hashes antigos gerados com SHA-256 simples não
+    batem mais. Regenere o admin_key_hash de cada super-admin com:
+        python -c "import hmac,hashlib,os; print(hmac.new(os.environ['ADMIN_MASTER_KEY'].encode(), 'SEU_USERNAME'.encode(), hashlib.sha256).hexdigest())"
+    e salve o resultado na coluna admin_key_hash do usuário.
+    """
+    if not user or not user.is_admin:
+        return False
+    master_key = os.getenv("ADMIN_MASTER_KEY", "").strip()
+    if not master_key:
+        # Modo desenvolvimento — só user_id=1 é super-admin
+        return user.id == 1
+    expected = hmac.new(master_key.encode(), user.username.encode(), hashlib.sha256).hexdigest()
+    stored   = getattr(user, "admin_key_hash", "") or ""
+    return hmac.compare_digest(stored, expected)
+
+
 # ══════════════════════════════════════════════════════════════
 # DECORATOR @admin_required
 # ══════════════════════════════════════════════════════════════
@@ -81,6 +183,27 @@ def admin_required(f):
                         current_user.username, request.remote_addr, request.path)
             if request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest":
                 return jsonify({"error": "Acesso restrito a administradores."}), 403
+            abort(403)
+        return f(*args, **kwargs)
+    return decorated
+
+
+def superadmin_required(f):
+    """
+    Decorator para rotas críticas — requer ser o super-admin verificado.
+    Usado em: deletar usuários, toggle admin, reset 2FA, backup.
+    Qualquer outro usuário com is_admin=1 não passa aqui.
+    """
+    @wraps(f)
+    @login_required
+    def decorated(*args, **kwargs):
+        if not _is_superadmin(current_user):
+            log.warning(
+                "[security] tentativa bloqueada em rota super-admin | user=%s id=%s ip=%s",
+                current_user.username, current_user.id, request.remote_addr
+            )
+            if request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest":
+                return jsonify({"error": "Acesso restrito ao super-administrador."}), 403
             abort(403)
         return f(*args, **kwargs)
     return decorated
@@ -188,9 +311,19 @@ def admin_panel():
 
     me = db.session.execute(db.select(User).filter_by(username=current_user.username)).scalar_one_or_none()
 
+    # Status de credenciais — SEMPRE via api_credentials, nunca users.api_key
+    api_status = _users_with_api_status(db, users)
+
+    from app.database.db_manager import get_open_tickets_count
+    open_tickets = get_open_tickets_count()
+
+    honeypot_hits      = _recent_honeypot_hits(db, limit=20)
+    honeypot_hits_24h  = _honeypot_hits_count_24h(db)
+
     return render_template(
         "admin.html",
         users        = users,
+        api_status   = api_status,   # dict {user_id: bool} — usar no template em vez de u.api_key
         create_form  = create_form,
         csrf_form    = csrf_form,
         current_user = current_user,
@@ -200,6 +333,9 @@ def admin_panel():
         db_size_kb   = _db_size_kb(),
         log_lines    = _last_log_lines(60),
         bot_file_ok  = _BOT_FILE.exists(),
+        open_tickets = open_tickets,
+        honeypot_hits     = honeypot_hits,
+        honeypot_hits_24h = honeypot_hits_24h,
     )
 
 
@@ -207,7 +343,7 @@ def admin_panel():
 # USUÁRIOS — criar, deletar, promover, limpar credenciais
 # ══════════════════════════════════════════════════════════════
 @admin_bp.route("/create-user", methods=["POST"])
-@admin_required
+@superadmin_required
 def create_user():
     db = _get_db()
     User = _get_user_model()
@@ -228,7 +364,7 @@ def create_user():
 
 
 @admin_bp.route("/delete-user/<int:user_id>", methods=["POST"])
-@admin_required
+@superadmin_required
 def delete_user(user_id: int):
     db = _get_db()
     User = _get_user_model()
@@ -253,7 +389,7 @@ def delete_user(user_id: int):
 
 
 @admin_bp.route("/toggle-admin/<int:user_id>", methods=["POST"])
-@admin_required
+@superadmin_required
 def toggle_admin(user_id: int):
     db = _get_db()
     User = _get_user_model()
@@ -280,7 +416,7 @@ def toggle_admin(user_id: int):
 @admin_required
 def clear_credentials(user_id: int):
     """
-    Equivalente ao limpa.py — remove api_key e secret_key de um usuário.
+    Remove as credenciais de API de um usuário da tabela api_credentials.
     Útil quando as chaves da exchange foram revogadas ou comprometidas.
     """
     db = _get_db()
@@ -290,17 +426,63 @@ def clear_credentials(user_id: int):
         return jsonify({"ok": False, "error": "CSRF inválido"}), 400
     target = db.session.get(User, user_id)
     if not target: abort(404)
-    target.api_key    = None
-    target.secret_key = None
-    db.session.commit()
+
+    # Remove de api_credentials — fonte de verdade única
+    try:
+        db.session.execute(
+            db.text("DELETE FROM api_credentials WHERE user_id = :uid"),
+            {"uid": user_id}
+        )
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        log.error("[admin] falha ao limpar api_credentials de '%s': %s", target.username, e)
+        flash(f"Erro ao remover credenciais de '{target.username}'.", "danger")
+        return redirect(url_for("admin.admin_panel"))
+
     log.info("[admin] credenciais removidas de '%s' por %s",
              target.username, current_user.username)
     flash(f"Credenciais de '{target.username}' removidas com segurança.", "success")
     return redirect(url_for("admin.admin_panel"))
 
 
-@admin_bp.route("/reset-2fa/<int:user_id>", methods=["POST"])
+@admin_bp.route("/usage-log/<int:user_id>", methods=["GET"])
 @admin_required
+def usage_log(user_id: int):
+    """
+    Retorna as últimas chamadas registradas em api_usage_log para um usuário —
+    endpoint, IP, user-agent e horário. Nunca expõe as chaves em si.
+    Usado no painel admin para investigar uso anômalo (recomendação #3 da auditoria).
+    """
+    db = _get_db()
+    User = _get_user_model()
+    target = db.session.get(User, user_id)
+    if not target:
+        return jsonify({"ok": False, "error": "Usuário não encontrado."}), 404
+
+    try:
+        rows = db.session.execute(
+            db.text("""SELECT endpoint, ip, user_agent, created_at
+                       FROM api_usage_log
+                       WHERE user_id = :uid
+                       ORDER BY created_at DESC
+                       LIMIT 50"""),
+            {"uid": user_id}
+        ).fetchall()
+    except Exception as e:
+        log.warning("[admin] falha ao ler api_usage_log de user %s: %s", user_id, e)
+        return jsonify({"ok": False, "error": "Falha ao consultar log de uso."}), 500
+
+    entries = [
+        {"endpoint": r[0], "ip": r[1], "user_agent": r[2],
+         "created_at": r[3].isoformat() if hasattr(r[3], "isoformat") else r[3]}
+        for r in rows
+    ]
+    return jsonify({"ok": True, "username": target.username, "entries": entries})
+
+
+@admin_bp.route("/reset-2fa/<int:user_id>", methods=["POST"])
+@superadmin_required
 def reset_2fa(user_id: int):
     """Remove o segredo TOTP de um usuário, desativando o 2FA."""
     db = _get_db()
@@ -342,7 +524,7 @@ def bot_start():
     User = _get_user_model()
     user = db.session.execute(db.select(User).filter_by(username=current_user.username)).scalar_one_or_none()
 
-    if not user or not user.api_key or not user.secret_key:
+    if not user or not _user_has_api_credentials(db, user.id):
         log.warning("[admin] tentativa de start sem credenciais: %s", current_user.username)
         return jsonify({
             "ok": False,
@@ -453,8 +635,100 @@ def stream_logs():
 # ══════════════════════════════════════════════════════════════
 # BACKUP MANUAL
 # ══════════════════════════════════════════════════════════════
-@admin_bp.route("/backup", methods=["POST"])
+# ══════════════════════════════════════════════════════════════
+# SUPORTE — TICKETS (visão admin)
+# ══════════════════════════════════════════════════════════════
+
+@admin_bp.route("/tickets", methods=["GET"])
 @admin_required
+def admin_tickets():
+    """Lista todos os tickets — retorna JSON se ?json=1 ou XHR, HTML caso contrário."""
+    from app.database.db_manager import get_tickets, TICKET_STATUSES
+    status_filter = request.args.get("status") or None
+    tickets = get_tickets(user_id=None, status=status_filter, limit=200)
+
+    # Retorna JSON para chamadas AJAX do painel inline
+    if request.args.get("json") == "1" or request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return jsonify({"ok": True, "tickets": tickets})
+
+    csrf_form = CsrfForm()
+    return render_template(
+        "admin_tickets.html",
+        tickets=tickets,
+        statuses=TICKET_STATUSES,
+        current_status=status_filter,
+        csrf_form=csrf_form,
+    )
+
+
+@admin_bp.route("/tickets/<int:ticket_id>", methods=["GET"])
+@admin_required
+def admin_ticket_detail(ticket_id: int):
+    """Detalhe de um ticket — thread completa de mensagens."""
+    from app.database.db_manager import get_ticket, TICKET_STATUSES
+    ticket = get_ticket(ticket_id)
+    if not ticket:
+        abort(404)
+    csrf_form = CsrfForm()
+    return render_template(
+        "admin_ticket_detail.html",
+        ticket=ticket,
+        statuses=TICKET_STATUSES,
+        csrf_form=csrf_form,
+    )
+
+
+@admin_bp.route("/tickets/<int:ticket_id>/reply", methods=["POST"])
+@admin_required
+def admin_ticket_reply(ticket_id: int):
+    """Admin responde a um ticket."""
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        flash("Token CSRF inválido.", "danger")
+        return redirect(url_for("admin.admin_ticket_detail", ticket_id=ticket_id))
+
+    from app.database.db_manager import get_ticket, add_ticket_message
+    ticket = get_ticket(ticket_id)
+    if not ticket:
+        abort(404)
+
+    message = (request.form.get("message") or "").strip()
+    if message and len(message) <= 5000:
+        add_ticket_message(ticket_id, current_user.id, message, is_admin=True)
+        log.info("[admin] resposta enviada ao ticket #%d por %s", ticket_id, current_user.username)
+        flash("Resposta enviada.", "success")
+    else:
+        flash("Mensagem inválida.", "warning")
+
+    return redirect(url_for("admin.admin_ticket_detail", ticket_id=ticket_id))
+
+
+@admin_bp.route("/tickets/<int:ticket_id>/status", methods=["POST"])
+@admin_required
+def admin_ticket_status(ticket_id: int):
+    """Atualiza o status de um ticket (aberto/em_andamento/resolvido/fechado)."""
+    form = CsrfForm()
+    if not form.validate_on_submit():
+        return jsonify({"ok": False, "error": "CSRF inválido"}), 400
+
+    from app.database.db_manager import update_ticket_status, TICKET_STATUSES
+    new_status = request.form.get("status", "")
+    if new_status not in TICKET_STATUSES:
+        flash("Status inválido.", "danger")
+        return redirect(url_for("admin.admin_ticket_detail", ticket_id=ticket_id))
+
+    if update_ticket_status(ticket_id, new_status):
+        log.info("[admin] ticket #%d status alterado para '%s' por %s",
+                  ticket_id, new_status, current_user.username)
+        flash(f"Status atualizado para '{new_status}'.", "success")
+    else:
+        flash("Ticket não encontrado.", "danger")
+
+    return redirect(url_for("admin.admin_ticket_detail", ticket_id=ticket_id))
+
+
+@admin_bp.route("/backup", methods=["POST"])
+@superadmin_required
 def run_backup():
     """
     Equivalente ao backup_bot.bat — executa o script de backup.
