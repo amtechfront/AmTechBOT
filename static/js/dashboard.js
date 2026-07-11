@@ -1,4 +1,48 @@
 // ============================================================================
+// TEMA VISUAL — Cyberpunk (padrão) / Matrix Terminal
+// Persistido em localStorage; aplicado também via script inline no <head>
+// do HTML (anti-flash, roda antes do CSS pintar a página).
+// ============================================================================
+const THEME_STORAGE_KEY = 'amtech_theme';
+
+function applyThemeLabel(theme) {
+    const label = document.getElementById('themeToggleLabel');
+    if (!label) return;
+    // O botão sempre mostra o tema que você VAI ATIVAR ao clicar, não o atual
+    label.textContent = theme === 'matrix' ? 'CYBERPUNK' : 'MATRIX';
+}
+
+function toggleTheme() {
+    const THEME_GLITCH_DURATION = 500; // ms — deve bater com animation duration no CSS
+    const overlay = document.getElementById('themeGlitchOverlay');
+    if (overlay) overlay.classList.add('active');
+
+    const applyThemeChange = () => {
+        const isMatrix = document.documentElement.getAttribute('data-theme') === 'matrix';
+        const next = isMatrix ? 'cyberpunk' : 'matrix';
+        if (next === 'matrix') {
+            document.documentElement.setAttribute('data-theme', 'matrix');
+        } else {
+            document.documentElement.removeAttribute('data-theme');
+        }
+        try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch (e) {}
+        applyThemeLabel(next);
+        if (typeof applyChartTheme === 'function') applyChartTheme();
+        if (window._lastHistory) buildPnlChart(window._lastHistory);
+    };
+
+    // Troca o tema no meio do glitch (tela "confusa"), não no início nem no fim
+    setTimeout(applyThemeChange, THEME_GLITCH_DURATION * 0.4);
+    setTimeout(() => { if (overlay) overlay.classList.remove('active'); }, THEME_GLITCH_DURATION);
+}
+
+function initTheme() {
+    let saved = 'cyberpunk';
+    try { saved = localStorage.getItem(THEME_STORAGE_KEY) || 'cyberpunk'; } catch (e) {}
+    applyThemeLabel(saved);
+}
+
+// ============================================================================
 // VARIÁVEIS GLOBAIS
 // ============================================================================
 window.tvChart           = window.tvChart       || null;
@@ -148,6 +192,36 @@ function switchTab(event, tabId) {
 // ============================================================================
 // GRÁFICO — TOGGLE CANDLE / LINHA
 // ============================================================================
+// Cores do gráfico principal seguem o tema ativo (antes eram fixas em azul:
+// #0d1320/#1e2633/#00d4ff — destoavam no tema Matrix). Lida em tempo real
+// via CSS custom properties, chamada tanto na criação quanto ao trocar tema.
+function _chartThemeColors() {
+    const cs = getComputedStyle(document.documentElement);
+    const accentRgb = cs.getPropertyValue('--cyan-glow-rgb').trim() || '0,245,255';
+    const bg1 = cs.getPropertyValue('--bg1').trim() || '#080f1e';
+    return {
+        bg: bg1,
+        grid: `rgba(${accentRgb},.08)`,
+        accent: `rgba(${accentRgb},1)`,
+        border: `rgba(${accentRgb},.25)`,
+    };
+}
+
+function applyChartTheme() {
+    if (!window.chartInstance) return;
+    const c = _chartThemeColors();
+    window.chartInstance.applyOptions({
+        layout: { background: { type: "solid", color: c.bg } },
+        grid:   { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
+        crosshair: {
+            vertLine: { color: c.accent, labelBackgroundColor: c.bg },
+            horzLine: { color: c.accent, labelBackgroundColor: c.bg },
+        },
+        rightPriceScale: { borderColor: c.border },
+        timeScale:       { borderColor: c.border },
+    });
+}
+
 function initChart() {
     const el = document.getElementById("tvChart");
     if (!el || window.chartInstance) return;
@@ -158,18 +232,19 @@ function initChart() {
         return;
     }
 
+    const _tc = _chartThemeColors();
     window.chartInstance = LightweightCharts.createChart(el, {
         width:  el.clientWidth,
         height: el.clientHeight,
-        layout: { background: { type: "solid", color: "#0d1320" }, textColor: "#d1d4dc" },
-        grid:   { vertLines: { color: "#1e2633" }, horzLines: { color: "#1e2633" } },
+        layout: { background: { type: "solid", color: _tc.bg }, textColor: "#d1d4dc" },
+        grid:   { vertLines: { color: _tc.grid }, horzLines: { color: _tc.grid } },
         crosshair: {
             mode: LightweightCharts.CrosshairMode.Normal,
-            vertLine: { color: '#00d4ff', labelBackgroundColor: '#0d1320' },
-            horzLine: { color: '#00d4ff', labelBackgroundColor: '#0d1320' },
+            vertLine: { color: _tc.accent, labelBackgroundColor: _tc.bg },
+            horzLine: { color: _tc.accent, labelBackgroundColor: _tc.bg },
         },
-        rightPriceScale: { borderColor: '#1e2633' },
-        timeScale:       { borderColor: '#1e2633', timeVisible: true, secondsVisible: false },
+        rightPriceScale: { borderColor: _tc.border },
+        timeScale:       { borderColor: _tc.border, timeVisible: true, secondsVisible: false },
     });
 
     _createMainSeries();
@@ -382,9 +457,13 @@ function buildPnlChart(history) {
     if (!canvas) return;
 
     // Banco usa side='BUY' em todos os registros — trade fechado = tem exit_reason
-    const closed = (history || []).filter(r => r.exit_reason && r.exit_reason !== '').slice(-20);
+    let closed = (history || []).filter(r => r.exit_reason && r.exit_reason !== '');
+    closed = _filterByPeriod(closed, _historyPeriod).slice(-20);
 
-    if (closed.length === 0) return;
+    if (closed.length === 0) {
+        if (window.pnlChart) { window.pnlChart.destroy(); window.pnlChart = null; }
+        return;
+    }
 
     // Label: data MM-DD do fechamento (closed_at) ou abertura (timestamp)
     const labels = closed.map(r => {
@@ -393,6 +472,14 @@ function buildPnlChart(history) {
     });
     const vals   = closed.map(r => parseFloat(r.pnl_usd || 0));
     const colors = vals.map(v => v >= 0 ? 'rgba(0,255,136,0.7)' : 'rgba(255,62,108,0.7)');
+
+    // Cores dos eixos/grid seguem o tema ativo (antes eram fixas em azul,
+    // #5a7090/rgba(30,45,69,...) — ficavam destoando no tema Matrix, que é
+    // verde). Lê a variável CSS do accent atual em tempo real.
+    const _accentRgb = getComputedStyle(document.documentElement)
+        .getPropertyValue('--cyan-glow-rgb').trim() || '0,245,255';
+    const _tickColor = `rgba(${_accentRgb},.55)`;
+    const _gridColor = `rgba(${_accentRgb},.10)`;
 
     if (window.pnlChart) { window.pnlChart.destroy(); window.pnlChart = null; }
 
@@ -403,8 +490,8 @@ function buildPnlChart(history) {
             responsive: true, maintainAspectRatio: false,
             plugins: { legend: { display: false } },
             scales: {
-                x: { ticks: { color: '#5a7090', font: { size: 9 }, maxRotation: 0 }, grid: { color: 'rgba(30,45,69,0.15)' } },
-                y: { ticks: { color: '#5a7090', font: { size: 9 } }, grid: { color: 'rgba(30,45,69,0.15)' } },
+                x: { ticks: { color: _tickColor, font: { size: 9 }, maxRotation: 0 }, grid: { color: _gridColor } },
+                y: { ticks: { color: _tickColor, font: { size: 9 } }, grid: { color: _gridColor } },
             },
         },
     });
@@ -934,19 +1021,89 @@ function updateUI(data) {
 // ============================================================================
 // HISTÓRICO
 // ============================================================================
+// ============================================================================
+// EXPORTAÇÃO CSV — histórico COMPLETO de trades (sem limite de 100), via
+// rota dedicada no backend que lê direto do banco, sem salvar nada em disco.
+// ============================================================================
+function downloadHistoryCsv() {
+    window.location.href = `${API}/api/history/export?period=${_historyPeriod}`;
+}
+
+let _historyPeriod = 'total'; // 'daily' | 'weekly' | 'monthly' | 'total'
+
+function _filterByPeriod(rows, period) {
+    if (period === 'total') return rows;
+    const now = new Date();
+    return rows.filter(r => {
+        const tsRaw = r.closed_at || r.timestamp || '';
+        const ts = new Date(tsRaw);
+        if (isNaN(ts.getTime())) return false;
+        if (period === 'daily') {
+            return ts.toDateString() === now.toDateString();
+        }
+        if (period === 'weekly') {
+            const diffDays = (now - ts) / (1000 * 60 * 60 * 24);
+            return diffDays <= 7;
+        }
+        if (period === 'monthly') {
+            return ts.getFullYear() === now.getFullYear() && ts.getMonth() === now.getMonth();
+        }
+        return true;
+    });
+}
+
+function _computeStatsFromHistory(closed) {
+    let wins = 0, losses = 0;
+    for (const r of closed) {
+        const pnl = parseFloat(r.pnl_usd ?? 0);
+        if (pnl >= 0) wins++; else losses++;
+    }
+    const total = wins + losses;
+    const winRate = total > 0 ? (wins / total) * 100 : 0;
+    return { wins, losses, total, winRate };
+}
+
+function _applyHistoryStatsCards(period) {
+    const setEl = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+
+    if (period === 'total' && window._lastStats) {
+        // Período "total" usa o valor oficial do servidor (histórico completo
+        // do banco, sem o limite de 100 que o client-side tem)
+        const s = window._lastStats;
+        setEl('winRateVal',     (s.win_rate != null ? parseFloat(s.win_rate).toFixed(1) : '0.0') + '%');
+        setEl('winsVal',        s.wins ?? 0);
+        setEl('lossesVal',      s.losses ?? 0);
+        setEl('totalTradesVal', s.total_trades ?? 0);
+        return;
+    }
+
+    // Demais períodos: calculado no cliente a partir do histórico já carregado
+    // (últimos 100 trades — na prática cobre dia/semana/mês tranquilamente
+    // dada a frequência de operação do bot)
+    const all = (window._lastHistory || []).filter(r => r.exit_reason && r.exit_reason !== '');
+    const filtered = _filterByPeriod(all, period);
+    const st = _computeStatsFromHistory(filtered);
+
+    setEl('winRateVal',     st.winRate.toFixed(1) + '%');
+    setEl('winsVal',        st.wins);
+    setEl('lossesVal',      st.losses);
+    setEl('totalTradesVal', st.total);
+}
+
 function updateHistory(history) {
     const tbody = document.getElementById('histBody');
     if (!tbody) return;
 
     // Trades fechados = têm exit_reason preenchido (banco usa side='BUY' em todos os registros)
-    const closed = (history || []).filter(r => r.exit_reason && r.exit_reason !== '');
+    let closed = (history || []).filter(r => r.exit_reason && r.exit_reason !== '');
+    closed = _filterByPeriod(closed, _historyPeriod);
 
     if (closed.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text2);padding:12px;">Sem histórico de trades fechados</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text2);padding:12px;">Sem trades fechados neste período</td></tr>';
         return;
     }
 
-    tbody.innerHTML = closed.slice(0, 50).map(r => {
+    tbody.innerHTML = closed.map(r => {
         const pnlUsd    = parseFloat(r.pnl_usd ?? 0);
         const pnlPct    = parseFloat(r.pnl_pct ?? 0);
         const color     = pnlUsd > 0 ? 'var(--green)' : pnlUsd < 0 ? 'var(--red)' : 'var(--text2)';
@@ -1082,6 +1239,7 @@ async function fetchState() {
 
         updateUI(state);
         updateStats(stats);
+        _applyHistoryStatsCards(_historyPeriod);
         updateHistory(window._lastHistory);
         
         const histTab = document.getElementById('tab-history');
@@ -1505,6 +1663,30 @@ async function fetchLogs() {
 // ============================================================================
 document.addEventListener('DOMContentLoaded', () => {
     console.log("AmtechBot carregando...");
+
+    initTheme();
+    const _themeBtn = document.getElementById('themeToggleBtn');
+    if (_themeBtn) _themeBtn.addEventListener('click', toggleTheme);
+    const _csvBtn = document.getElementById('downloadHistoryCsvBtn');
+    if (_csvBtn) _csvBtn.addEventListener('click', downloadHistoryCsv);
+
+    const _periodNav = document.getElementById('historyPeriodNav');
+    if (_periodNav) {
+        _periodNav.querySelectorAll('.seg-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                _periodNav.querySelectorAll('.seg-btn').forEach(b => {
+                    b.classList.remove('active');
+                    b.removeAttribute('aria-selected');
+                });
+                btn.classList.add('active');
+                btn.setAttribute('aria-selected', 'true');
+                _historyPeriod = btn.getAttribute('data-period');
+                updateHistory(window._lastHistory || []);
+                _applyHistoryStatsCards(_historyPeriod);
+                buildPnlChart(window._lastHistory || []);
+            });
+        });
+    }
 
     // ── Segmented nav + glitch transition ────────────────────────────────────
     const GLITCH_DURATION = 450; // ms — deve bater com animation duration no CSS

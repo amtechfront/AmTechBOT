@@ -18,11 +18,12 @@
       --text:#c8f0d8;  --text-dim:#5a7a64;
       --font-mono:'JetBrains Mono',monospace;
       --font-disp:'Syne',sans-serif;
+      --green-rgb:0,255,136;
     }
     *,*::before,*::after{box-sizing:border-box}
     body{background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:13px;min-height:100vh;
-      background-image:linear-gradient(rgba(0,255,136,.025) 1px,transparent 1px),
-                       linear-gradient(90deg,rgba(0,255,136,.025) 1px,transparent 1px);
+      background-image:linear-gradient(rgba(var(--green-rgb),.025) 1px,transparent 1px),
+                       linear-gradient(90deg,rgba(var(--green-rgb),.025) 1px,transparent 1px);
       background-size:40px 40px;}
 
     /* ── TOPBAR ── */
@@ -137,7 +138,7 @@
 
     .badge-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;
       border-radius:20px;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;border:1px solid;}
-    .bp-admin{background:rgba(0,255,136,.08);color:var(--green);border-color:var(--green-dark);}
+    .bp-admin{background:rgba(var(--green-rgb),.08);color:var(--green);border-color:var(--green-dark);}
     .bp-user{background:rgba(90,122,100,.1);color:var(--text-dim);border-color:var(--border);}
 
     .btn-act{background:transparent;border:1px solid var(--border);color:var(--text-dim);
@@ -179,7 +180,7 @@
     .flash-msg{display:flex;align-items:center;gap:10px;padding:10px 15px;border-radius:6px;
       margin-bottom:7px;font-size:12px;animation:slideIn .25s ease;}
     @keyframes slideIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
-    .f-success{background:rgba(0,255,136,.07);border:1px solid var(--green-dark);color:var(--green);}
+    .f-success{background:rgba(var(--green-rgb),.07);border:1px solid var(--green-dark);color:var(--green);}
     .f-danger{background:rgba(255,59,92,.07);border:1px solid rgba(255,59,92,.3);color:var(--red);}
     .f-warning{background:rgba(255,209,102,.07);border:1px solid rgba(255,209,102,.3);color:var(--yellow);}
 
@@ -787,7 +788,7 @@
   font-size:11px; cursor:pointer; transition:background .15s;
 }
 .ticket-row:hover { background:var(--bg-hover); }
-.ticket-row.selected { background:rgba(0,255,136,.06); border-left:2px solid var(--green); }
+.ticket-row.selected { background:rgba(var(--green-rgb),.06); border-left:2px solid var(--green); }
 .ticket-row-head {
   display:grid; grid-template-columns:36px 100px 1fr 80px 90px 70px 48px;
   gap:8px; padding:7px 14px;
@@ -798,7 +799,7 @@
 .ts-badge { font-size:9px; padding:2px 7px; border-radius:3px; letter-spacing:1px; font-weight:600; }
 .ts-aberto       { background:rgba(255,209,102,.1); border:1px solid rgba(255,209,102,.25); color:var(--yellow); }
 .ts-em_andamento { background:rgba(76,201,240,.1);  border:1px solid rgba(76,201,240,.25);  color:var(--blue); }
-.ts-resolvido    { background:rgba(0,255,136,.08);  border:1px solid rgba(0,255,136,.2);   color:var(--green); }
+.ts-resolvido    { background:rgba(var(--green-rgb),.08);  border:1px solid rgba(var(--green-rgb),.2);   color:var(--green); }
 .ts-fechado      { background:rgba(255,255,255,.04);border:1px solid var(--border);         color:var(--text-dim); }
 
 .tp-urgente { color:var(--red);      font-weight:700; }
@@ -811,7 +812,7 @@
   line-height:1.6; white-space:pre-wrap; word-break:break-word;
 }
 .msg-from-user  { align-self:flex-end; background:rgba(76,201,240,.07); border:1px solid rgba(76,201,240,.2); }
-.msg-from-admin { align-self:flex-start; background:rgba(0,255,136,.06); border:1px solid rgba(0,255,136,.2); }
+.msg-from-admin { align-self:flex-start; background:rgba(var(--green-rgb),.06); border:1px solid rgba(var(--green-rgb),.2); }
 .msg-meta-adm   { font-size:9px; color:var(--text-dim); margin-bottom:4px; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>

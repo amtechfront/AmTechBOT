@@ -30,7 +30,7 @@ import requests
 from dotenv import load_dotenv
 from flask import (
     Flask, jsonify, redirect, render_template,
-    request, send_from_directory, session, url_for,
+    request, send_from_directory, session, url_for, Response,
 )
 from flask_bcrypt import Bcrypt  # mantido só para inicialização da extensão (compatibilidade)
 from flask_cors import CORS
@@ -248,6 +248,15 @@ app.config.update(
     SESSION_COOKIE_SECURE          = os.getenv("FLASK_ENV", "development") == "production",
     # CSRF token expira em 2h — protege contra replay attacks
     WTF_CSRF_TIME_LIMIT            = 7200,
+
+    # ── Cookie "remember me" (login_user(..., remember=True), usado no fluxo 2FA) ──
+    # Sem isso, o Flask-Login usa defaults que podem não ser HttpOnly/Secure/
+    # SameSite em todas as versões — e esse cookie dura MUITO mais que a sessão
+    # normal (30 dias por padrão), então é o alvo mais valioso em caso de roubo.
+    REMEMBER_COOKIE_DURATION       = timedelta(days=14),
+    REMEMBER_COOKIE_HTTPONLY       = True,
+    REMEMBER_COOKIE_SAMESITE       = "Lax",
+    REMEMBER_COOKIE_SECURE         = os.getenv("FLASK_ENV", "development") == "production",
 )
 
 # <<< NOVO: Redis connection >>>  
@@ -297,6 +306,13 @@ def handle_csrf_error(e):
 
 login_manager.login_view    = "login_page"
 login_manager.login_message = "Por favor, faça login para continuar."
+# "strong": Flask-Login guarda um hash da identidade do navegador (derivado de
+# IP + User-Agent) atrelado à sessão. Se o cookie for copiado e usado a partir
+# de outra rede/dispositivo, a sessão é invalidada automaticamente (o usuário
+# cai pra "não autenticado", precisando logar de novo) — mesmo com o cookie
+# válido e dentro do prazo de expiração. Isso é o que responde diretamente a
+# "alguém roubou o token, consegue usar de outro lugar?": com strong, não.
+login_manager.session_protection = "strong"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1461,6 +1477,7 @@ def get_bot_status():
 
 @app.route("/toggle_bot", methods=["POST"])
 @login_required
+@rate_limit(limit=10, per=60)
 def toggle_bot():
     user = _current_user()
     if not user:
@@ -1789,6 +1806,55 @@ def api_history():
     return jsonify(history[-100:])
 
 
+@app.route("/api/history/export")
+@scoped_to_user
+@rate_limit(limit=10, per=60)
+def api_history_export():
+    """
+    Export do histórico em CSV. Aceita ?period=daily|weekly|monthly|total
+    (padrão: total = sem filtro). Gerado sob demanda — nada salvo em disco.
+    """
+    import csv, io
+    from app.database.db_manager import get_all_trades as _get_trades
+
+    period = request.args.get("period", "total").lower()
+    history = _get_trades(g.user_id)
+    closed  = [r for r in history if r.get("exit_reason")]
+
+    if period != "total":
+        now = datetime.now(timezone.utc)
+        filtrados = []
+        for r in closed:
+            ts_raw = r.get("closed_at") or r.get("timestamp") or ""
+            try:
+                ts = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
+            except Exception:
+                continue
+            if period == "daily" and ts.date() == now.date():
+                filtrados.append(r)
+            elif period == "weekly" and (now - ts).days <= 7:
+                filtrados.append(r)
+            elif period == "monthly" and ts.year == now.year and ts.month == now.month:
+                filtrados.append(r)
+        closed = filtrados
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Hora", "Lado", "Preco", "PnL_pct", "PnL_usd", "Motivo"])
+    for r in closed:
+        pnl_usd   = float(r.get("pnl_usd") or 0)
+        resultado = "WIN" if pnl_usd >= 0 else "LOSS"
+        ts        = r.get("closed_at") or r.get("timestamp") or ""
+        preco     = float(r.get("price") or 0)
+        pnl_pct   = float(r.get("pnl_pct") or 0)
+        writer.writerow([ts, resultado, f"{preco:.2f}", f"{pnl_pct:.2f}", f"{pnl_usd:.4f}", r.get("exit_reason") or ""])
+
+    filename = f"amtechbot_historico_{period}_{datetime.now().strftime('%Y-%m-%d')}.csv"
+    resp = Response(buf.getvalue(), mimetype="text/csv")
+    resp.headers["Content-Disposition"] = f"attachment; filename={filename}"
+    return resp
+
+
 @app.route("/api/stats")
 @scoped_to_user
 @rate_limit(limit=150, per=60)
@@ -1977,8 +2043,19 @@ with app.app_context():
     # Valida configuração de segurança na inicialização
     from app.security import validate_security_config
     _sec_issues = validate_security_config()
-    if any("CRÍTICO" in i for i in _sec_issues):
-        logger.critical("[security] Problemas críticos de segurança detectados na inicialização!")
+    _criticos   = [i for i in _sec_issues if "CRÍTICO" in i]
+    _avisos     = [i for i in _sec_issues if i not in _criticos]
+
+    for _i in _avisos:
+        logger.warning(f"[security] {_i}")
+
+    if _criticos:
+        for _i in _criticos:
+            logger.critical(f"[security] {_i}")
+        raise RuntimeError(
+            "Boot abortado: problemas CRÍTICOS de segurança detectados no .env. "
+            "Corrija-os antes de subir o servidor (veja os logs [security] acima)."
+        )
 
 
 
