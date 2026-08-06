@@ -116,6 +116,25 @@
       box-shadow:0 0 10px rgba(var(--cyan-glow-rgb),.08),inset 0 0 8px rgba(var(--cyan-glow-rgb),.04);
       text-shadow:0 0 8px rgba(var(--cyan-glow-rgb),.6);
     }
+
+    /* Toggle PNL / EQUITY no card de histórico de trades */
+    .toggle-btn{
+      display:flex;align-items:center;gap:5px;
+      padding:4px 10px;border-radius:4px;
+      font-family:var(--font-mono);font-size:9px;
+      letter-spacing:1px;text-transform:uppercase;font-weight:700;
+      color:rgba(255,255,255,.4);
+      background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.08);
+      cursor:pointer;transition:all .2s;
+    }
+    .toggle-btn:hover{color:rgba(var(--cyan-glow-rgb),.7);border-color:rgba(var(--cyan-glow-rgb),.2);}
+    .toggle-btn.active{
+      background:rgba(var(--cyan-glow-rgb),.07);
+      color:var(--cyan);
+      border-color:rgba(var(--cyan-glow-rgb),.3);
+      box-shadow:0 0 10px rgba(var(--cyan-glow-rgb),.08),inset 0 0 8px rgba(var(--cyan-glow-rgb),.04);
+      text-shadow:0 0 8px rgba(var(--cyan-glow-rgb),.6);
+    }
     /* right cluster */
     .header-right{display:flex;align-items:center;gap:10px;justify-self:end;}
 

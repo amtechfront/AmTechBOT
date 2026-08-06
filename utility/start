@@ -4,3 +4,5 @@ Menaomarley2026@
 python bot_watcher.py
 
 venv\Scripts\activate
+
+python watchdog.py

@@ -83,6 +83,29 @@ def _get_conn():
     finally:
         conn.close()
 
+
+def check_db_alive(timeout_s: float = 3.0) -> bool:
+    """
+    Verificação mínima de vida do banco — usada pelo endpoint /health
+    (Fase 2 — Observabilidade).
+
+    Propositalmente não reusa _write_lock: um health check nunca deve ficar
+    preso esperando uma escrita longa terminar, ele só precisa confirmar
+    que o arquivo abre e responde a uma query trivial. Usa sua própria
+    conexão curta com timeout dedicado, sem depender de nenhum outro
+    write em andamento.
+    """
+    try:
+        conn = sqlite3.connect(DB_PATH, timeout=timeout_s, check_same_thread=False)
+        try:
+            conn.execute("SELECT 1").fetchone()
+            return True
+        finally:
+            conn.close()
+    except Exception as e:
+        log.error("[health] banco não respondeu: %s", e)
+        return False
+
 # ══════════════════════════════════════════════════════════════
 # SCHEMA v4.1
 # ══════════════════════════════════════════════════════════════
@@ -206,6 +229,20 @@ def init_db() -> None:
         FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_ticket_msgs ON ticket_messages(ticket_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        action      TEXT    NOT NULL,
+        username    TEXT    NOT NULL DEFAULT '',
+        user_id     INTEGER,
+        result      TEXT    NOT NULL DEFAULT 'success',
+        ip          TEXT    NOT NULL DEFAULT '',
+        user_agent  TEXT    NOT NULL DEFAULT '',
+        detail      TEXT    NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_username  ON audit_log(username, timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_action    ON audit_log(action, timestamp DESC);
     """
     with _write_lock, _get_conn() as conn:
         conn.executescript(ddl)
@@ -216,6 +253,11 @@ def init_db() -> None:
     _safe_alter("users",     "is_active INTEGER NOT NULL DEFAULT 1")
     _safe_alter("users",     "stop_loss REAL NOT NULL DEFAULT 0.013")
     _safe_alter("users",     "min_profit_to_trail REAL NOT NULL DEFAULT 0.016")
+    # admin_key_hash: HMAC-SHA256(ADMIN_MASTER_KEY, username) do super-admin.
+    # Já existia fisicamente no banco (criada manualmente fora deste script),
+    # mas nunca tinha sido formalizada aqui — um banco novo/limpo ficaria sem
+    # ela. _safe_alter é idempotente: se a coluna já existe, não faz nada.
+    _safe_alter("users",     "admin_key_hash TEXT")
 
     # Deduplicação api_credentials — mantém apenas a linha mais recente por user_id
     # Necessário porque versões anteriores faziam INSERT sem checar existência
@@ -374,6 +416,41 @@ def log_trade_db(
     with _write_lock, _get_conn() as conn:
         row_id = conn.execute(sql, params).lastrowid
     log.info("Trade inserido | user=%d id=%d ref=%s %s %s @ %.4f", user_id, row_id, trade_ref, side, symbol, price)
+    return row_id
+
+
+def log_audit(
+    *,
+    action: str,
+    username: str = "",
+    user_id: Optional[int] = None,
+    result: str = "success",
+    ip: str = "",
+    user_agent: str = "",
+    detail: str = "",
+    timestamp: Optional[str] = None,
+) -> int:
+    """
+    Registra um evento no audit_log (login, 2FA, alterações admin, etc).
+    Chamado por _audit() em dashboard_server.py. Nunca deve lançar exceção
+    fora daqui — quem chama (_audit) já envolve em try/except, mas mantemos
+    esse contrato também aqui por segurança.
+    """
+    ts = timestamp or _now()
+    sql = """
+    INSERT INTO audit_log
+        (timestamp, action, username, user_id, result, ip, user_agent, detail)
+    VALUES
+        (:timestamp, :action, :username, :user_id, :result, :ip, :user_agent, :detail)
+    """
+    params = {
+        "timestamp": ts, "action": action, "username": username,
+        "user_id": user_id, "result": result, "ip": ip,
+        "user_agent": user_agent, "detail": detail,
+    }
+    with _write_lock, _get_conn() as conn:
+        row_id = conn.execute(sql, params).lastrowid
+    log.info("Audit | %s | user=%s result=%s ip=%s", action, username or user_id, result, ip)
     return row_id
 
 
