@@ -122,6 +122,76 @@ def _honeypot_hits_count_24h(db) -> int:
         return 0
 
 
+def _recent_audit_log(limit: int = 50) -> list[dict]:
+    """
+    Retorna as últimas N entradas do audit_log (ações sensíveis de usuários
+    legítimos: login, 2FA, troca de API key, start/stop do bot, etc).
+    Usado no card '📋 Audit Log' do painel admin — complemento do honeypot,
+    que só cobre tráfego malicioso.
+    """
+    try:
+        from app.database.db_manager import get_audit_log
+        return get_audit_log(limit=limit)
+    except Exception as e:
+        log.warning("[admin] falha ao ler audit_log: %s", e)
+        return []
+
+
+def _audit_log_failures_24h() -> int:
+    """Conta ações com result='failure' nas últimas 24h (logins falhos, etc)."""
+    try:
+        from app.database.db_manager import get_audit_log
+        # get_audit_log não filtra por result diretamente; filtra em memória
+        # já que o volume de 24h é pequeno o suficiente pra não pesar.
+        entries = get_audit_log(since=_iso_24h_ago(), limit=2000)
+        return sum(1 for e in entries if e.get("result") == "failure")
+    except Exception as e:
+        log.warning("[admin] falha ao contar audit_log failures 24h: %s", e)
+        return 0
+
+
+def _iso_24h_ago() -> str:
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _admin_client_ip() -> str:
+    """Mesmo critério usado em honeypot_routes.py — respeita X-Forwarded-For
+    (proxy/reverse-proxy na frente do Flask), cai pra remote_addr local."""
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr) or "unknown"
+    return ip.split(",")[0].strip()
+
+
+def _admin_audit(action: str, *, result: str = "success", detail: str = "") -> None:
+    """
+    Grava uma ação administrativa sensível no audit_log.
+
+    GAP que essa função fecha: admin_routes.py sempre LEU o audit_log
+    (_recent_audit_log) mas nunca escreveu nele — só dashboard_server.py
+    auditava ações de usuário comum (login, 2FA, etc). Ações de admin como
+    excluir usuário, promover a admin (escalonamento de privilégio),
+    resetar 2FA de terceiro ou rodar backup ficavam só no log de texto,
+    sem entrada estruturada consultável/correlacionável.
+
+    Nunca lança exceção — uma falha ao auditar não pode impedir a ação
+    administrativa de completar (mesmo contrato de log_audit()/_audit()
+    em dashboard_server.py).
+    """
+    try:
+        from app.database.db_manager import log_audit
+        log_audit(
+            action=action,
+            username=getattr(current_user, "username", ""),
+            user_id=getattr(current_user, "id", None),
+            result=result,
+            ip=_admin_client_ip(),
+            user_agent=(request.headers.get("User-Agent") or "")[:255],
+            detail=detail,
+        )
+    except Exception as e:
+        log.warning("[admin] falha ao gravar audit_log (%s): %s", action, e)
+
+
 def _user_has_api_credentials(db, user_id: int) -> bool:
     """Verifica se um único usuário tem credenciais em api_credentials."""
     try:
@@ -148,27 +218,19 @@ def _is_superadmin(user) -> bool:
       2. HMAC-SHA256(key=ADMIN_MASTER_KEY, msg=username) bate com admin_key_hash
          do usuário (comparação em tempo constante) OU ADMIN_MASTER_KEY não
          configurado E user.id == 1 (fallback dev)
-
-    NOTA DE SEGURANÇA: trocado de SHA-256(username:key) simples para
-    HMAC-SHA256(key, username). SHA-256 concatenado é vulnerável a ataques
-    de extensão de comprimento e, sem HMAC, um valor vazado do banco pode
-    ser atacado por força bruta em GPU sem nenhuma proteção adicional.
-    HMAC-SHA256 é a construção correta para autenticação com chave secreta.
-
-    IMPORTANTE — MIGRAÇÃO: hashes antigos gerados com SHA-256 simples não
-    batem mais. Regenere o admin_key_hash de cada super-admin com:
-        python -c "import hmac,hashlib,os; print(hmac.new(os.environ['ADMIN_MASTER_KEY'].encode(), 'SEU_USERNAME'.encode(), hashlib.sha256).hexdigest())"
-    e salve o resultado na coluna admin_key_hash do usuário.
     """
     if not user or not user.is_admin:
         return False
     master_key = os.getenv("ADMIN_MASTER_KEY", "").strip()
     if not master_key:
-        # Modo desenvolvimento — só user_id=1 é super-admin
         return user.id == 1
     expected = hmac.new(master_key.encode(), user.username.encode(), hashlib.sha256).hexdigest()
     stored   = getattr(user, "admin_key_hash", "") or ""
+    log.warning("[DEBUG] username=%r master_key=%r expected=%s stored=%s match=%s",
+                user.username, master_key, expected, stored, hmac.compare_digest(stored, expected))
     return hmac.compare_digest(stored, expected)
+    
+    
 
 
 # ══════════════════════════════════════════════════════════════
@@ -320,6 +382,9 @@ def admin_panel():
     honeypot_hits      = _recent_honeypot_hits(db, limit=20)
     honeypot_hits_24h  = _honeypot_hits_count_24h(db)
 
+    audit_log           = _recent_audit_log(limit=50)
+    audit_log_failures  = _audit_log_failures_24h()
+
     return render_template(
         "admin.html",
         users        = users,
@@ -334,8 +399,10 @@ def admin_panel():
         log_lines    = _last_log_lines(60),
         bot_file_ok  = _BOT_FILE.exists(),
         open_tickets = open_tickets,
-        honeypot_hits     = honeypot_hits,
-        honeypot_hits_24h = honeypot_hits_24h,
+        honeypot_hits       = honeypot_hits,
+        honeypot_hits_24h   = honeypot_hits_24h,
+        audit_log           = audit_log,
+        audit_log_failures  = audit_log_failures,
     )
 
 
@@ -359,6 +426,8 @@ def create_user():
     db.session.commit()
     log.info("[admin] usuário criado: %s (admin=%s) por %s",
              user.username, user.is_admin, current_user.username)
+    _admin_audit("admin_create_user",
+                 detail=f"novo_usuario={user.username} is_admin={user.is_admin}")
     flash(f"Usuário '{user.username}' criado com sucesso.", "success")
     return redirect(url_for("admin.admin_panel"))
 
@@ -384,6 +453,7 @@ def delete_user(user_id: int):
     db.session.delete(target)
     db.session.commit()
     log.info("[admin] usuário excluído: %s por %s", name, current_user.username)
+    _admin_audit("admin_delete_user", detail=f"usuario_excluido={name}")
     flash(f"Usuário '{name}' excluído.", "success")
     return redirect(url_for("admin.admin_panel"))
 
@@ -408,6 +478,9 @@ def toggle_admin(user_id: int):
     target.is_admin = not target.is_admin
     db.session.commit()
     acao = "promovido a admin" if target.is_admin else "rebaixado a usuário"
+    log.info("[admin] %s %s por %s", target.username, acao, current_user.username)
+    _admin_audit("admin_toggle_admin",
+                 detail=f"alvo={target.username} novo_is_admin={target.is_admin}")
     flash(f"'{target.username}' {acao}.", "success")
     return redirect(url_for("admin.admin_panel"))
 
@@ -437,11 +510,14 @@ def clear_credentials(user_id: int):
     except Exception as e:
         db.session.rollback()
         log.error("[admin] falha ao limpar api_credentials de '%s': %s", target.username, e)
+        _admin_audit("admin_clear_credentials", result="failure",
+                     detail=f"alvo={target.username} erro={e}")
         flash(f"Erro ao remover credenciais de '{target.username}'.", "danger")
         return redirect(url_for("admin.admin_panel"))
 
     log.info("[admin] credenciais removidas de '%s' por %s",
              target.username, current_user.username)
+    _admin_audit("admin_clear_credentials", detail=f"alvo={target.username}")
     flash(f"Credenciais de '{target.username}' removidas com segurança.", "success")
     return redirect(url_for("admin.admin_panel"))
 
@@ -495,6 +571,7 @@ def reset_2fa(user_id: int):
     target.totp_secret = None
     db.session.commit()
     log.info("[admin] 2FA removido de '%s' por %s", target.username, current_user.username)
+    _admin_audit("admin_reset_2fa", detail=f"alvo={target.username}")
     flash(f"2FA de \'{target.username}\' removido com sucesso.", "success")
     return redirect(url_for("admin.admin_panel"))
 
@@ -537,6 +614,7 @@ def bot_start():
     user.bot_enabled = True
     db.session.commit()
     log.info("[admin] bot_enabled=1 | user=%s por %s", user.username, current_user.username)
+    _admin_audit("admin_bot_start", detail=f"alvo={user.username}")
     return jsonify({
         "ok": True,
         "message": f"Bot habilitado para '{user.username}'. O watcher iniciará o processo em até 30s."
@@ -564,6 +642,7 @@ def bot_stop():
     user.bot_enabled = False
     db.session.commit()
     log.info("[admin] bot_enabled=0 | user=%s por %s", user.username, current_user.username)
+    _admin_audit("admin_bot_stop", detail=f"alvo={user.username}")
     return jsonify({
         "ok": True,
         "message": f"Bot desabilitado para '{user.username}'. O watcher encerrará o processo em até 30s."
@@ -758,10 +837,14 @@ def run_backup():
         ok     = result.returncode == 0
         log.info("[admin] backup %s por %s", "OK" if ok else "FALHOU",
                  current_user.username)
+        _admin_audit("admin_backup", result="success" if ok else "failure",
+                     detail=f"script={cmd[0]} returncode={result.returncode}")
         return jsonify({"ok": ok, "output": output})
     except subprocess.TimeoutExpired:
+        _admin_audit("admin_backup", result="failure", detail="timeout 60s")
         return jsonify({"ok": False, "error": "Backup excedeu o tempo limite (60s)."})
     except Exception as e:
+        _admin_audit("admin_backup", result="failure", detail=str(e)[:200])
         return jsonify({"ok": False, "error": str(e)})
 
 
@@ -805,9 +888,12 @@ def _python_backup() -> Response:
         )
         log.info("[admin] backup Python criado em %s por %s (segredos excluídos: %s)",
                   dest, current_user.username, ", ".join(SECRET_FILES_EXCLUDED))
+        _admin_audit("admin_backup", detail=f"modo=python_fallback dest={dest}")
         return jsonify({"ok": True, "output": "\n".join(lines),
                         "dest": str(dest)})
     except Exception as e:
+        _admin_audit("admin_backup", result="failure",
+                     detail=f"modo=python_fallback erro={str(e)[:200]}")
         return jsonify({"ok": False, "error": str(e)})
 
 

@@ -433,7 +433,16 @@
       <div class="hist-stat-card"><div class="hist-stat-label">TOTAL TRADES</div><div class="hist-stat-val"            id="totalTradesVal">—</div></div>
     </div>
     <div class="card">
-      <div class="card-title">▸ PNL POR TRADE (ÚLTIMOS 20)</div>
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <span>
+          <span id="pnlCardTitle">▸ PNL POR TRADE (ÚLTIMOS 20)</span>
+          <span id="pnlGrowthBadge" style="display:none;font-size:11px;font-weight:700;margin-left:8px;"></span>
+        </span>
+        <div style="display:flex;gap:6px;">
+          <button id="btnPnlBars" class="toggle-btn active" type="button">PNL</button>
+          <button id="btnPnlEquity" class="toggle-btn" type="button">EQUITY</button>
+        </div>
+      </div>
       <div class="card-body" style="height:200px;"><canvas id="pnlCanvas"></canvas></div>
     </div>
     <div class="card">

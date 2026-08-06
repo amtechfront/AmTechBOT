@@ -170,6 +170,12 @@ def _setup_logger() -> logging.Logger:
 
 logger = _setup_logger()
 
+# Fase 2 — Observabilidade: log JSON em paralelo ao dashboard.log em texto.
+# Não substitui o texto (a rota /admin/logs/stream depende dele) — só
+# adiciona logs/dashboard.jsonl com os mesmos eventos em formato estruturado.
+from app.dashboard.json_logging import attach_json_logging
+attach_json_logging(logger, LOG_DIR)
+
 
 def _log_safe(value: str, max_len: int = 80) -> str:
     """
@@ -369,6 +375,7 @@ class User(db.Model, UserMixin):
     risk_per_trade      = db.Column(db.Float,   default=0.95)
     breakeven_trigger_pct = db.Column(db.Float, default=0.009)  # gatilho do breakeven (era hardcoded no bot_v6.py)
     bot_enabled         = db.Column(db.Integer, default=1)
+    admin_key_hash      = db.Column(db.String(64), nullable=True)  # HMAC-SHA256 hex do super-admin
 
     def set_password(self, raw: str) -> None:
         """Hash Argon2id + Pepper. Substitui bcrypt."""
@@ -450,6 +457,23 @@ def get_api_credentials(user_id: int) -> dict:
             logger.warning(f"[credentials] fallback users falhou para user {user_id}: {exc}")
 
     return {}
+
+
+def _audit(action: str, username: str = "", user_id=None, result: str = "success", detail: str = "") -> None:
+    """
+    Helper central pra gravar no audit_log (db_manager.py) a partir das rotas
+    do dashboard_server.py. Extrai IP/user-agent da request atual, mesmo
+    padrão usado em log_api_usage(). Nunca lança exceção.
+    """
+    try:
+        from app.database.db_manager import log_audit
+        ip = request.headers.get("X-Forwarded-For", request.remote_addr) or "unknown"
+        ip = ip.split(",")[0].strip()
+        ua = request.headers.get("User-Agent") or "unknown"
+        log_audit(action=action, username=username, user_id=user_id,
+                  result=result, ip=ip, user_agent=ua, detail=detail)
+    except Exception as e:
+        logger.error(f"[audit] falha ao registrar '{action}' para '{_log_safe(username)}': {e}")
 
 
 def log_api_usage(user_id: int, endpoint: str) -> None:
@@ -892,6 +916,7 @@ def auth_login():
         if user.is_admin and not user.totp_secret:
             session["pending_2fa_setup_user"] = username
             logger.warning(f"[auth] admin '{_log_safe(username)}' sem 2FA — sessão de setup iniciada")
+            _audit("login_success", username=username, user_id=user.id, detail="admin sem 2FA — setup iniciado")
             return jsonify({
                 "ok": True,
                 "require_2fa_setup": True,
@@ -906,6 +931,7 @@ def auth_login():
             session["pending_2fa_user"] = username
             session["pending_2fa_ts"]   = time.time()  # TTL de 2 minutos
             logger.info(f"[auth] 2FA pendente para: {_log_safe(username)}")
+            _audit("login_success", username=username, user_id=user.id, detail="senha OK — aguardando 2FA")
             return jsonify({"ok": True, "require_2fa": True})
 
         # FLUXO DE LOGIN NORMAL (Sem 2FA) — só permitido para não-admins
@@ -915,6 +941,7 @@ def auth_login():
         session["username"]  = username
         session.permanent    = True
         logger.info(f"[auth] login OK: {_log_safe(username)} ({ip})")
+        _audit("login_success", username=username, user_id=user.id)
 
         # Redirecionamento inteligente
         creds = get_api_credentials(user.id) 
@@ -931,6 +958,7 @@ def auth_login():
 
     _register_failed(ip)
     logger.warning(f"[auth] falha de login: {_log_safe(username)} ({ip})")
+    _audit("login_failed", username=username, result="failure")
     return jsonify({"ok": False, "error": "Credenciais inválidas."}), 401
 
 
@@ -989,9 +1017,11 @@ def auth_register():
 @app.route("/auth/logout", methods=["GET", "POST"])
 def auth_logout():
     username = getattr(current_user, "username", session.get("username", "?"))
+    user_id  = getattr(current_user, "id", None)
     logout_user()
     session.clear()
     logger.info(f"[auth] logout: {_log_safe(username)}")
+    _audit("logout", username=username, user_id=user_id)
     resp = redirect(url_for("login_page"))
     resp.set_cookie("session",        expires=0)
     resp.set_cookie("remember_token", expires=0)
@@ -1031,8 +1061,11 @@ def confirm_mfa():
         # AQUI USAMOS O HELPER QUE CRIAMOS
         salvar_totp_seguro(current_user, secret)
         session.pop('temp_totp_secret', None)
+        _audit("2fa_setup", username=current_user.username, user_id=current_user.id)
         return jsonify({"ok": True})
-        
+
+    _audit("2fa_verify_failed", username=current_user.username, user_id=current_user.id,
+           result="failure", detail="setup")
     return jsonify({"ok": False, "error": "Código Inválido"})
 
 
@@ -1086,9 +1119,11 @@ def confirm_mfa_required():
         session["username"]  = user.username
         session.permanent    = True
         logger.info(f"[auth] 2FA configurado e login completo: {_log_safe(username)}")
+        _audit("2fa_setup", username=username, user_id=user.id, detail="setup obrigatório admin")
         return jsonify({"ok": True, "redirect": url_for("index")})
 
     logger.warning(f"[auth] código 2FA inválido no setup obrigatório: {_log_safe(username)}")
+    _audit("2fa_verify_failed", username=username, result="failure", detail="setup obrigatório admin")
     return jsonify({"ok": False, "error": "Código inválido."}), 401
 
 @app.route('/auth/mfa/verify-login', methods=['POST'])
@@ -1116,9 +1151,11 @@ def verify_login_2fa():
         session["username"]  = user.username
         session.permanent    = True
         logger.info(f"[auth] 2FA OK: {_log_safe(username)}")
+        _audit("2fa_verify_success", username=username, user_id=user.id)
         return jsonify({"ok": True, "redirect": url_for("index")})
 
     logger.warning(f"[auth] 2FA falhou para: {_log_safe(username)}")
+    _audit("2fa_verify_failed", username=username, result="failure")
     return jsonify({"ok": False, "error": "Código inválido ou expirado."}), 401
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1260,6 +1297,8 @@ def save_credentials():
         totp_token = raw.get("totp_token")
         if not totp_token or not validar_totp_seguro(user, totp_token):
             logger.warning(f"[credentials] tentativa de alterar chaves sem 2FA válido: {user.username}")
+            _audit("api_key_change", username=user.username, user_id=user.id,
+                   result="failure", detail="2FA inválido/ausente")
             return jsonify({"ok": False, "error": "Código 2FA inválido ou ausente."}), 401
 
     # encrypt credentials
@@ -1271,9 +1310,12 @@ def save_credentials():
         _upsert_api_credentials(user.id, api_key_enc, secret_key_enc)
     except Exception as exc:
         logger.error(f"[credentials] falha ao salvar para {user.username}: {exc}")
+        _audit("api_key_change", username=user.username, user_id=user.id,
+               result="failure", detail=f"erro ao salvar: {exc}")
         return jsonify({"ok": False, "error": "Erro interno ao salvar credenciais."}), 500
 
     logger.info(f"[credentials] chaves atualizadas: {user.username}")
+    _audit("api_key_change", username=user.username, user_id=user.id)
     return jsonify({"ok": True, "message": "Chaves salvas com sucesso."})
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1492,6 +1534,7 @@ def toggle_bot():
     user.bot_enabled = new_status
     db.session.commit()
     logger.info(f"[bot] {user.username} — bot_enabled={new_status}")
+    _audit("bot_start" if new_status == 1 else "bot_stop", username=user.username, user_id=user.id)
     # Retorna bot_enabled para o JS poder chamar _applyBotStatus diretamente
     return jsonify({"success": True, "bot_enabled": new_status})
 
@@ -2069,6 +2112,9 @@ register_error_handlers(app)
 
 from app.dashboard.honeypot_routes import honeypot_bp
 app.register_blueprint(honeypot_bp)
+
+from app.dashboard.health_routes import health_bp
+app.register_blueprint(health_bp)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

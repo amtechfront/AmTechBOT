@@ -598,14 +598,20 @@ def is_market_safe(
             return False, f"Preço (${price:.2f}) abaixo da EMA200 (${ema200:.2f}). {_audit()}"
 
     if mode == "REVERSAL" and ema20 and ema50:
-        if ema20 < ema50:
+        # ← ENDURECIDO: exige EMA20 pelo menos 0.15% acima da EMA50, não só um
+        # cruzamento cru — evita entrar num candle de pump isolado que vira o
+        # cruzamento por um instante e reverte em seguida (sem confirmação real
+        # de virada de tendência).
+        ema_buffer = ema50 * 0.0015
+        if ema20 < ema50 + ema_buffer:
             return False, (
-                f"EMA20 (${ema20:.2f}) < EMA50 (${ema50:.2f}): "
-                f"tendência de curto prazo ainda negativa. Reversão bloqueada. {_audit()}"
+                f"EMA20 (${ema20:.2f}) sem folga suficiente sobre EMA50 (${ema50:.2f}, "
+                f"+buffer ${ema_buffer:.2f}): cruzamento ainda não confirmado. Reversão bloqueada. {_audit()}"
             )
 
     if mode == "REVERSAL" and rsi is not None:
-        rsi_limit = float(cfg.get("rsi_reversal_limit", 38.0 if after_stop_cooldown else 45.0))
+        # ← ENDURECIDO: 45 era quase neutro, não indicava exaustão vendedora real
+        rsi_limit = float(cfg.get("rsi_reversal_limit", 34.0 if after_stop_cooldown else 40.0))
         if rsi >= rsi_limit:
             label = "cooldown pós-STOP" if after_stop_cooldown else "padrão"
             return False, (
@@ -613,7 +619,7 @@ def is_market_safe(
                 f"mercado sem exaustão vendedora suficiente. {_audit()}"
             )
 
-    atr_max = float(cfg.get("atr_max_pct", 5.0 if mode == "PUMP" else 3.0))
+    atr_max = float(cfg.get("atr_max_pct", 5.0 if mode == "PUMP" else 2.5))  # ← ENDURECIDO (era 3.0)
     if atr_pct and atr_pct > atr_max:
         return False, (
             f"Volatilidade excessiva: ATR={atr_pct:.2f}% > limite {atr_max:.1f}%. "

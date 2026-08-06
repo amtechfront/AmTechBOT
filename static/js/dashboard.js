@@ -450,15 +450,44 @@ function updateChart(data, history) {
 }
 
 // ============================================================================
-// PnL BAR CHART
+// PnL BAR CHART / EQUITY CURVE (toggle)
 // ============================================================================
+window._pnlView = window._pnlView || 'bars'; // 'bars' | 'equity'
+
+function setPnlView(mode) {
+    window._pnlView = mode;
+    const btnBars   = document.getElementById('btnPnlBars');
+    const btnEquity = document.getElementById('btnPnlEquity');
+    if (btnBars)   btnBars.classList.toggle('active', mode === 'bars');
+    if (btnEquity) btnEquity.classList.toggle('active', mode === 'equity');
+    const title = document.getElementById('pnlCardTitle');
+    if (title) {
+        title.textContent = mode === 'equity'
+            ? '▸ EQUITY (SALDO ACUMULADO)'
+            : '▸ PNL POR TRADE (ÚLTIMOS 20)';
+    }
+    buildPnlChart(window._lastHistory || []);
+}
+
 function buildPnlChart(history) {
     const canvas = document.getElementById('pnlCanvas');
     if (!canvas) return;
 
     // Banco usa side='BUY' em todos os registros — trade fechado = tem exit_reason
     let closed = (history || []).filter(r => r.exit_reason && r.exit_reason !== '');
-    closed = _filterByPeriod(closed, _historyPeriod).slice(-20);
+    closed = _filterByPeriod(closed, _historyPeriod);
+
+    // Ordem cronológica (mais antigo → mais recente) — necessário p/ a curva de equity
+    closed = closed.slice().sort((a, b) => {
+        const ta = a.closed_at || a.timestamp || '';
+        const tb = b.closed_at || b.timestamp || '';
+        return ta.localeCompare(tb);
+    });
+
+    const isEquity = window._pnlView === 'equity';
+    // No modo barras mantém o comportamento original (últimos 20). No modo
+    // equity usa a série completa do período, senão a curva fica cortada.
+    if (!isEquity) closed = closed.slice(-20);
 
     if (closed.length === 0) {
         if (window.pnlChart) { window.pnlChart.destroy(); window.pnlChart = null; }
@@ -470,8 +499,6 @@ function buildPnlChart(history) {
         const ts = r.closed_at || r.timestamp || '';
         return ts.length >= 10 ? ts.slice(5, 10) : '—';
     });
-    const vals   = closed.map(r => parseFloat(r.pnl_usd || 0));
-    const colors = vals.map(v => v >= 0 ? 'rgba(0,255,136,0.7)' : 'rgba(255,62,108,0.7)');
 
     // Cores dos eixos/grid seguem o tema ativo (antes eram fixas em azul,
     // #5a7090/rgba(30,45,69,...) — ficavam destoando no tema Matrix, que é
@@ -483,18 +510,86 @@ function buildPnlChart(history) {
 
     if (window.pnlChart) { window.pnlChart.destroy(); window.pnlChart = null; }
 
-    window.pnlChart = new Chart(canvas, {
-        type: 'bar',
-        data: { labels, datasets: [{ data: vals, backgroundColor: colors, borderWidth: 0 }] },
-        options: {
-            responsive: true, maintainAspectRatio: false,
-            plugins: { legend: { display: false } },
-            scales: {
-                x: { ticks: { color: _tickColor, font: { size: 9 }, maxRotation: 0 }, grid: { color: _gridColor } },
-                y: { ticks: { color: _tickColor, font: { size: 9 } }, grid: { color: _gridColor } },
+    if (isEquity) {
+        // Saldo acumulado (soma progressiva do pnl_usd de cada trade fechado)
+        let running = 0;
+        const equityVals = closed.map(r => {
+            running += parseFloat(r.pnl_usd || 0);
+            return running;
+        });
+        const lastVal = equityVals[equityVals.length - 1];
+        const lineColor = lastVal >= 0 ? 'rgba(0,255,136,1)' : 'rgba(255,62,108,1)';
+        const fillColor = lastVal >= 0 ? 'rgba(0,255,136,0.12)' : 'rgba(255,62,108,0.12)';
+
+        // Crescimento total = soma do pnl_pct de cada trade fechado no período
+        const growthPct = closed.reduce((acc, r) => acc + parseFloat(r.pnl_pct || 0), 0);
+        const badge = document.getElementById('pnlGrowthBadge');
+        if (badge) {
+            badge.style.display = 'inline';
+            badge.textContent = `${growthPct >= 0 ? '+' : ''}${growthPct.toFixed(2)}%`;
+            badge.style.color = growthPct >= 0 ? '#00ff88' : '#ff3e6c';
+            badge.style.textShadow = growthPct >= 0
+                ? '0 0 8px rgba(0,255,136,.6)'
+                : '0 0 8px rgba(255,62,108,.6)';
+        }
+
+        window.pnlChart = new Chart(canvas, {
+            type: 'line',
+            data: {
+                labels,
+                datasets: [{
+                    data: equityVals,
+                    borderColor: lineColor,
+                    backgroundColor: fillColor,
+                    borderWidth: 1.5,
+                    pointRadius: 0,
+                    pointHoverRadius: 4,
+                    pointHitRadius: 15,
+                    pointBackgroundColor: lineColor,
+                    fill: true,
+                    tension: 0.15,
+                }],
             },
-        },
-    });
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        enabled: true,
+                        mode: 'index',
+                        intersect: false,
+                        callbacks: {
+                            label: (ctx) => `Saldo acum.: ${ctx.parsed.y >= 0 ? '+' : ''}${ctx.parsed.y.toFixed(4)}`,
+                        },
+                    },
+                },
+                scales: {
+                    x: { ticks: { color: _tickColor, font: { size: 9 }, maxRotation: 0 }, grid: { color: _gridColor } },
+                    y: { ticks: { color: _tickColor, font: { size: 9 } }, grid: { color: _gridColor } },
+                },
+            },
+        });
+    } else {
+        const badge = document.getElementById('pnlGrowthBadge');
+        if (badge) badge.style.display = 'none';
+
+        const vals   = closed.map(r => parseFloat(r.pnl_usd || 0));
+        const colors = vals.map(v => v >= 0 ? 'rgba(0,255,136,0.7)' : 'rgba(255,62,108,0.7)');
+
+        window.pnlChart = new Chart(canvas, {
+            type: 'bar',
+            data: { labels, datasets: [{ data: vals, backgroundColor: colors, borderWidth: 0 }] },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: { ticks: { color: _tickColor, font: { size: 9 }, maxRotation: 0 }, grid: { color: _gridColor } },
+                    y: { ticks: { color: _tickColor, font: { size: 9 } }, grid: { color: _gridColor } },
+                },
+            },
+        });
+    }
 }
 
 // ============================================================================
@@ -1669,6 +1764,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (_themeBtn) _themeBtn.addEventListener('click', toggleTheme);
     const _csvBtn = document.getElementById('downloadHistoryCsvBtn');
     if (_csvBtn) _csvBtn.addEventListener('click', downloadHistoryCsv);
+
+    document.getElementById('btnPnlBars')?.addEventListener('click', () => setPnlView('bars'));
+    document.getElementById('btnPnlEquity')?.addEventListener('click', () => setPnlView('equity'));
 
     const _periodNav = document.getElementById('historyPeriodNav');
     if (_periodNav) {

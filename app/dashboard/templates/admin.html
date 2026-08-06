@@ -264,8 +264,9 @@
   </button>
   <button class="tab-btn" data-tab="tab-logs">
     <i class="bi bi-terminal"></i> Logs
-    {% if honeypot_hits_24h > 0 %}
-    <span style="background:var(--red);color:#fff;border-radius:10px;padding:1px 6px;font-size:9px;margin-left:2px;">{{ honeypot_hits_24h }}</span>
+    {% set _alerts_count = honeypot_hits_24h + audit_log_failures %}
+    {% if _alerts_count > 0 %}
+    <span style="background:var(--red);color:#fff;border-radius:10px;padding:1px 6px;font-size:9px;margin-left:2px;">{{ _alerts_count }}</span>
     {% endif %}
   </button>
   <button class="tab-btn" data-tab="tab-backup">
@@ -603,6 +604,54 @@
       </div>
       {% else %}
       <span style="color:var(--text-dim);font-size:12px;">Nenhuma tentativa registrada ainda.</span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card-panel" style="margin-top:16px;">
+    <div class="card-head">
+      <div class="ico"><i class="bi bi-clipboard-data"></i></div>
+      <h2>📋 Audit Log — Ações Sensíveis</h2>
+      <span style="margin-left:auto;color:var(--text-dim);font-size:10px;">
+        {{ audit_log_failures }} falha{{ 's' if audit_log_failures != 1 else '' }} nas últimas 24h
+      </span>
+    </div>
+    <div class="card-body" style="padding-top:0;">
+      <p style="color:var(--text-dim);font-size:11px;margin-bottom:14px;line-height:1.6;">
+        Trilha de ações de usuários legítimos — login, 2FA, troca de API key, start/stop do bot.
+        Complementa o Honeypot (que só cobre tráfego malicioso): aqui fica registrado o que
+        aconteceu na conta de cada usuário e quando.
+      </p>
+      {% if audit_log %}
+      <div class="tbl-wrap">
+        <table class="utbl">
+          <thead>
+            <tr>
+              <th>Quando</th><th>Usuário</th><th>Ação</th><th>Resultado</th><th>IP</th><th>Detalhe</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for entry in audit_log %}
+            <tr>
+              <td style="color:var(--text-dim);font-size:11px;white-space:nowrap;">
+                {{ entry.created_at.strftime('%d/%m/%Y %H:%M') if entry.created_at is not string else entry.created_at[:16].replace('T',' ') }}
+              </td>
+              <td style="font-family:var(--font-mono);font-size:11px;">{{ entry.username or '—' }}</td>
+              <td style="font-family:var(--font-mono);font-size:11px;">{{ entry.action }}</td>
+              <td style="font-size:11px;color:{{ 'var(--red)' if entry.result == 'failure' else 'var(--green,#2ecc71)' }};">
+                {{ 'FALHA' if entry.result == 'failure' else 'OK' }}
+              </td>
+              <td style="font-family:var(--font-mono);font-size:11px;">{{ entry.ip }}</td>
+              <td style="color:var(--text-dim);font-size:10px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ entry.detail }}">
+                {{ entry.detail or '—' }}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <span style="color:var(--text-dim);font-size:12px;">Nenhuma ação registrada ainda.</span>
       {% endif %}
     </div>
   </div>
