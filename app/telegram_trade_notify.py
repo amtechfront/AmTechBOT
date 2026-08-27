@@ -44,6 +44,13 @@ for _p in _ENV_CANDIDATES:
 log = logging.getLogger(__name__)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+# Token do bot dedicado a trades (ex: @amtechtrade_bot) — separado do bot
+# usado pelo watchdog.py, já que são bots diferentes. Se não configurado,
+# cai no TELEGRAM_BOT_TOKEN geral.
+TELEGRAM_BOT_TOKEN_TRADES = (
+    os.getenv("TELEGRAM_BOT_TOKEN_TRADES", "").strip()
+    or TELEGRAM_BOT_TOKEN
+)
 # Canal/chat dedicado a trades — separado do TELEGRAM_CHAT_ID usado pelo
 # watchdog.py. Se não configurado, cai no TELEGRAM_CHAT_ID geral (mesmo
 # chat de sempre) pra não quebrar quem ainda não criou o canal separado.
@@ -54,13 +61,13 @@ TELEGRAM_CHAT_ID_TRADES = (
 
 
 def _send(message: str) -> bool:
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID_TRADES:
+    if not TELEGRAM_BOT_TOKEN_TRADES or not TELEGRAM_CHAT_ID_TRADES:
         log.warning(
-            "[telegram_trades] TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID_TRADES "
+            "[telegram_trades] TELEGRAM_BOT_TOKEN_TRADES/TELEGRAM_CHAT_ID_TRADES "
             "não configurados — notificação de trade não enviada."
         )
         return False
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN_TRADES}/sendMessage"
     try:
         resp = requests.post(
             url,
@@ -88,7 +95,7 @@ def _send(message: str) -> bool:
 def notify_buy(
     *, username: str, symbol: str, price: float, qty: float,
     total_usdt: float, strategy: str = "",
-) -> None:
+) -> bool:
     lines = [
         f"🟢 <b>COMPRA — {symbol}</b>",
         f"Usuário: {username}",
@@ -98,14 +105,14 @@ def notify_buy(
     ]
     if strategy:
         lines.append(f"Estratégia: {strategy}")
-    _send("\n".join(lines))
+    return _send("\n".join(lines))
 
 
 def notify_sell(
     *, username: str, symbol: str, price: float, qty: float,
     total_usdt: float, pnl_usdt: float, pnl_pct: float,
     exit_reason: str = "",
-) -> None:
+) -> bool:
     icon = "🟢" if pnl_usdt >= 0 else "🔴"
     sinal = "+" if pnl_usdt >= 0 else ""
     lines = [
@@ -118,4 +125,4 @@ def notify_sell(
     ]
     if exit_reason:
         lines.append(f"Motivo: {exit_reason}")
-    _send("\n".join(lines))
+    return _send("\n".join(lines))

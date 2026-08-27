@@ -1106,6 +1106,57 @@ function updateUI(data) {
         }
     }
 
+    // ── IA confirmadora — auxiliar, mesmo card do Comandante ────────────────────
+    const aiBox = document.getElementById('aiConfirmBox');
+    const ai     = cmd.ai;
+    if (aiBox) {
+        if (!ai) {
+            aiBox.style.display = 'none';
+        } else {
+            aiBox.style.display = '';
+            const verdictEl  = document.getElementById('aiConfirmVerdict');
+            const reasonEl   = document.getElementById('aiConfirmReason');
+            const providerEl = document.getElementById('aiConfirmProvider');
+            const confValEl  = document.getElementById('aiConfirmConfVal');
+            const confBarEl  = document.getElementById('aiConfirmConfBar');
+
+            verdictEl.className = 'signal-badge';
+            confBarEl.className = 'pos-progress-fill';
+
+            if (ai.thinking) {
+                // estado transitório — bot disparou a IA e ainda não voltou
+                verdictEl.classList.add('ai-thinking');
+                verdictEl.textContent = 'ANALISANDO';
+                reasonEl.innerHTML = `<span class="ai-thinking-dots">Consultando IA</span>`;
+                providerEl.textContent = ai.mode || '—';
+                confValEl.textContent = '—';
+                confBarEl.style.width = '30%';
+                confBarEl.className = 'pos-progress-fill ai-bar-doubt';
+            } else if (!ai.responded) {
+                verdictEl.classList.add('ai-none');
+                verdictEl.textContent = 'SEM RESPOSTA';
+                reasonEl.textContent = `Provedores indisponíveis — entrada seguiu com risco padrão`;
+                providerEl.textContent = '—';
+                confValEl.textContent = '—';
+                confBarEl.style.width = '0%';
+            } else {
+                const verdictMap = {
+                    confirm: { cls: 'ai-confirm', bar: 'ai-bar-confirm', label: 'CONFIRMADO' },
+                    doubt:   { cls: 'ai-doubt',   bar: 'ai-bar-doubt',   label: 'DÚVIDA' },
+                    reject:  { cls: 'ai-reject',  bar: 'ai-bar-reject',  label: 'REJEITADO' },
+                };
+                const v = verdictMap[ai.verdict] || verdictMap.doubt;
+                verdictEl.classList.add(v.cls);
+                verdictEl.textContent = v.label;
+                reasonEl.textContent  = ai.reason || '—';
+                providerEl.textContent = ai.provider || '—';
+                confValEl.textContent  = `${(ai.confidence ?? 0).toFixed(0)}%`;
+                confBarEl.style.width  = `${Math.min(ai.confidence ?? 0, 100)}%`;
+                confBarEl.className    = `pos-progress-fill ${v.bar}`;
+            }
+        }
+    }
+
     // ── Gráfico ───────────────────────────────────────────────────────────────
     if (data.candles && data.candles.length > 0) {
         window.candles = data.candles;
