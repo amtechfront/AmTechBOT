@@ -26,6 +26,7 @@ from functools import wraps
 
 # ── 2. THIRD-PARTY ────────────────────────────────────────────────────────────
 import pandas as pd
+from typing import Optional
 import requests
 from dotenv import load_dotenv
 from flask import (
@@ -67,10 +68,10 @@ if _RAIZ_PROJETO not in sys.path:
 
 
 
-from app.dashboard.indicators import (
-    calc_rsi, calc_ema, calc_bollinger,
-    calc_atr, calc_macd, calc_score_reversal, calc_adx,
+from app.indicators import (
+    calc_rsi, calc_ema, calc_bollinger, calc_atr, calc_macd, calc_adx,
 )
+from app.dashboard.indicators import calc_display_reversal_score
 from app.database.db_manager import get_all_positions, get_all_trades, get_ml_dataset
 from app.security import (
     encrypt_credential, decrypt_credential,
@@ -1684,22 +1685,38 @@ def api_state():
     volumes = [c["v"] for c in candles]
     price   = data["price"] or (closes[-1] if closes else 0)
 
-    rsi    = calc_rsi(closes, 14)
-    ema20  = calc_ema(closes, 20)
-    ema50  = calc_ema(closes, 50)
-    ema200 = calc_ema(closes, 200)
-    bb_upper, bb_mid, bb_lower = calc_bollinger(closes, 20)
-    atr    = calc_atr(candles, 14)
+    def _last(series: pd.Series) -> Optional[float]:
+        """Extrai o último valor de uma Series como float, ou None se
+        não houver candles suficientes (NaN) — mesma semântica de retorno
+        que as funções antigas baseadas em listas tinham."""
+        if series is None or series.empty:
+            return None
+        v = series.iloc[-1]
+        return None if pd.isna(v) else float(v)
+
+    close_s = pd.Series(closes)
+    df_ind  = pd.DataFrame(candles).rename(
+        columns={"o": "open", "h": "high", "l": "low", "c": "close", "v": "volume"}
+    )
+
+    rsi    = _last(calc_rsi(close_s, 14))
+    ema20  = _last(calc_ema(close_s, 20))
+    ema50  = _last(calc_ema(close_s, 50))
+    ema200 = _last(calc_ema(close_s, 200))
+    _bb_u, _bb_m, _bb_l = calc_bollinger(close_s, 20)
+    bb_upper, bb_mid, bb_lower = _last(_bb_u), _last(_bb_m), _last(_bb_l)
+    atr    = _last(calc_atr(df_ind, 14)) if not df_ind.empty else None
     atr_pct = round((atr / price * 100), 3) if atr and price else None
-    macd, macd_signal, macd_hist = calc_macd(closes)
-    adx    = calc_adx(candles, 14)
+    _macd, _macd_sig, _macd_hist = calc_macd(close_s)
+    macd, macd_signal, macd_hist = _last(_macd), _last(_macd_sig), _last(_macd_hist)
+    adx    = _last(calc_adx(df_ind, 14)[0]) if not df_ind.empty else None
 
     vol_20       = sum(volumes[-20:]) / min(20, len(volumes)) if len(volumes) >= 5 else None
     vol_5        = sum(volumes[-5:])  / 5                     if len(volumes) >= 5 else None
     volume_ratio = round(vol_5 / vol_20, 2) if vol_20 and vol_20 > 0 else None
     volume_ok    = (volume_ratio >= 0.5)    if volume_ratio is not None else None
 
-    score, score_reasons = calc_score_reversal(candles)
+    score, score_reasons = calc_display_reversal_score(candles)
 
     # ── Modo do Comandante (lido do cache do bot) ─────────────────────────────
     # O bot escreve o modo atual no mtf_cache.json a cada ciclo.
@@ -1709,13 +1726,22 @@ def api_state():
     _cmd_mode = "STANDBY"
     _cmd_conf = 0.0
     _cmd_scores = {"PUMP": 0.0, "REVERSAL": 0.0, "BREAKOUT": 0.0}
+    _mtf_data_raw = {}
     try:
-        _mtf_data = _json.loads(_mtf_file.read_text(encoding="utf-8"))
-        _cmd_mode   = _mtf_data.get("cmd_mode",   "STANDBY")
-        _cmd_conf   = float(_mtf_data.get("cmd_conf",   0.0))
-        _cmd_scores = _mtf_data.get("cmd_scores",  _cmd_scores)
+        _mtf_data_raw = _json.loads(_mtf_file.read_text(encoding="utf-8"))
+        _cmd_mode   = _mtf_data_raw.get("cmd_mode",   "STANDBY")
+        _cmd_conf   = float(_mtf_data_raw.get("cmd_conf",   0.0))
+        _cmd_scores = _mtf_data_raw.get("cmd_scores",  _cmd_scores)
     except Exception:
         pass
+
+    # ── Estado da IA confirmadora (mesmo mtf_cache.json — ver _save_ai_state()
+    # em bot_v6.py). Só existe depois que o bot já tentou confirmar pelo
+    # menos um sinal com AI_CONFIRM_ENABLED=1 — antes disso fica None e o
+    # dashboard mostra "aguardando sinal".
+    _ai_state = _mtf_data_raw.get("ai_state")
+    if _ai_state:
+        _ai_state = {**_ai_state, "age_s": round(time.time() - _ai_state.get("ts", 0), 1)}
 
     structure = (
         "bullish" if ema20 and ema50 and ema20 > ema50 else
@@ -1807,6 +1833,7 @@ def api_state():
             "mode":   _cmd_mode,
             "conf":   _cmd_conf,
             "scores": _cmd_scores,
+            "ai":     _ai_state,   # None se IA nunca rodou, ou dict com verdict/confidence/etc
         },
         "candles": candles[-60:],
         "api_configured": bool(creds and creds.get("api_key"))

@@ -507,7 +507,13 @@ CONFIG_RULES: dict[str, tuple[float, float, str]] = {
     "tp_partial_pct":        (0.010, 0.200, "TP parcial entre 1% e 20%"),
     "tp_partial_qty":        (0.100, 1.000, "Quantidade parcial entre 10% e 100%"),
     "risk_per_trade":        (0.010, 0.990, "Risco por trade entre 1% e 99%"),
-    "breakeven_trigger_pct": (0.003, 0.050, "Gatilho de breakeven entre 0.3% e 5%"),
+    "breakeven_trigger_pct": (0.010, 0.050, "Gatilho de breakeven entre 1.0% e 5%"),
+    # Piso alinhado ao BREAKEVEN_TRIGGER_MIN_PCT do bot_v6.py (era 0.003/0.3%).
+    # Abaixo do BREAKEVEN_FEE_BUFFER (0.8%), o breakeven armava com o stop já
+    # ACIMA do preço atual, vendendo no prejuízo no tick seguinte — bug real
+    # visto no log (ex: 29/jul 21:20, trigger 0.30% → BREAKEVEN→LOSS 5s depois).
+    # Reduzir esse piso aqui sem reduzir o de bot_v6.py volta a mentir pro
+    # usuário: o slider aceitaria um valor que o bot nunca respeitaria de fato.
 }
 
 

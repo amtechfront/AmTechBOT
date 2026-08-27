@@ -231,6 +231,27 @@
             <div class="strength-bar-bg" style="height:5px;border-radius:3px;"><div class="strength-bar-fill" id="signalStrengthBar" style="width:0%"></div></div>
           </div>
           <div id="scoreReasons" class="mt-2" style="width:100%;"></div>
+
+          <!-- IA confirmadora — mesmo card do Comandante, reaproveitando as
+               classes .signal-badge/.filter-dot/.pos-progress-fill que o
+               resto do dashboard já usa (nada de CSS novo inventado) -->
+          <div id="aiConfirmBox" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(0,245,255,.08);width:100%;display:none;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+              <span style="font-family:var(--font-mono);font-size:8px;letter-spacing:2px;color:var(--text2);">🤖 IA CONFIRMADORA</span>
+              <span id="aiConfirmProvider" style="font-family:var(--font-mono);font-size:8px;color:var(--cyan);opacity:.6;letter-spacing:1px;">—</span>
+            </div>
+
+            <div id="aiConfirmVerdictWrap" style="text-align:center;margin-bottom:8px;">
+              <span id="aiConfirmVerdict" class="signal-badge">—</span>
+            </div>
+
+            <div id="aiConfirmReason" style="font-family:var(--font-mono);font-size:9px;color:var(--text2);line-height:1.5;text-align:center;min-height:26px;">—</div>
+
+            <div style="margin-top:8px;">
+              <div class="pos-progress-label"><span>CONFIANÇA IA</span><span id="aiConfirmConfVal">0%</span></div>
+              <div class="pos-progress-bg"><div class="pos-progress-fill" id="aiConfirmConfBar" style="width:0%"></div></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

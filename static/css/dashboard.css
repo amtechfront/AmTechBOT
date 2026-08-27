@@ -1231,3 +1231,22 @@
   box-shadow:0 0 10px rgba(var(--cyan-glow-rgb),.15);
 }
 .theme-toggle-btn i { font-size:12px; }
+
+/* ══ IA CONFIRMADORA (card do Comandante) ═══════════════════════════════════
+   Reaproveita .signal-badge / .pos-progress-fill já definidos acima — só o
+   "pensando..." (cursor piscando) e as variantes de cor por veredito são
+   novos aqui. */
+#aiConfirmVerdict.ai-thinking{background:var(--cyan-glow);color:var(--cyan);border:1px solid var(--cyan-dim);box-shadow:0 0 8px var(--cyan-glow)}
+#aiConfirmVerdict.ai-confirm{background:var(--green-glow);color:var(--green);border:1px solid var(--green-dim);box-shadow:0 0 12px var(--green-glow);animation:pulseGreen 1.8s ease-in-out infinite}
+#aiConfirmVerdict.ai-doubt{background:var(--yellow-glow);color:var(--yellow);border:1px solid var(--yellow-dim);box-shadow:0 0 8px var(--yellow-glow)}
+#aiConfirmVerdict.ai-reject{background:var(--red-glow);color:var(--red);border:1px solid var(--red-dim)}
+#aiConfirmVerdict.ai-none{background:transparent;color:var(--text3);border:1px solid var(--border)}
+
+#aiConfirmConfBar.ai-bar-confirm{background:linear-gradient(90deg,var(--cyan),var(--green));box-shadow:0 0 4px var(--green)}
+#aiConfirmConfBar.ai-bar-doubt{background:linear-gradient(90deg,var(--cyan),var(--yellow));box-shadow:0 0 4px var(--yellow)}
+#aiConfirmConfBar.ai-bar-reject{background:var(--red);box-shadow:0 0 4px var(--red)}
+
+/* Reticências "pensando" — mesmo cursor piscante (termCursor) que o resto
+   do dashboard usa em terminais/prompt */
+.ai-thinking-dots::after{content:'●●●';animation:termCursor 1s steps(1) infinite;letter-spacing:2px;}
+
