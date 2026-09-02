@@ -232,10 +232,11 @@ def atualizar_pesos_por_performance(trades_recentes: list) -> None:
 
     pesos_raw = {}
     for m, c in contadores.items():
-        if c["total"] >= 3:
+        if c["total"] >= 8:  # era 3 — amostra pequena demais, 2/3 vs 1/3 já
+            # empurrava o peso quase até o limite por puro ruído estatístico.
             pesos_raw[m] = c["wins"] / c["total"]
         else:
-            pesos_raw[m] = 0.5  # prior neutro se menos de 3 trades
+            pesos_raw[m] = 0.5  # prior neutro se menos de 8 trades
 
     total = sum(pesos_raw.values()) or 1.0
     fator = 2.0 / total  # normaliza para somar 2 (PUMP + REVERSAL)
@@ -247,7 +248,8 @@ def atualizar_pesos_por_performance(trades_recentes: list) -> None:
 
 def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
                               symbol: str = "ETHUSDT",
-                              trades_recentes: list = None) -> tuple[str, float]:
+                              trades_recentes: list = None,
+                              em_stop_penalty: bool = False) -> tuple[str, float]:
     """
     Comandante v2 — escolhe o modo operacional com:
       - Scores de confiança (ADX, Bollinger, RSI, volume, EMAs)
@@ -255,6 +257,13 @@ def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
       - Pesos por performance recente
       - STANDBY quando nenhum score ≥ limiar (CONF_THRESHOLD_ENTRY na entrada,
         CONF_THRESHOLD_HOLD na manutenção)
+
+    `em_stop_penalty`: True se o símbolo tomou stop recentemente (ver
+    _in_stop_penalty em bot_v6.py). Antes o Comandante não sabia disso —
+    log real mostrou "PUMP confiança=90" continuando igual por horas mesmo
+    depois de 2 stops seguidos no mesmo regime. Agora aplica uma penalidade
+    extra na confiança, então perdas repetidas no MESMO regime derrubam a
+    confiança do próprio Comandante, não só bloqueiam localmente no TICK.
 
     Retorna (modo, confiança) onde confiança ∈ [0, 100].
     Compatível com a assinatura antiga — df5 e symbol são opcionais.
@@ -313,6 +322,9 @@ def definir_modo_operacional(mtf_context, df5: pd.DataFrame = None,
     if melhor_modo == "REVERSAL" and tendencia_macro and mtf_context.h1_rsi > 55:
         melhor_conf *= 0.6   # penaliza REVERSAL em tendência forte de alta
     # BREAKOUT removido — não há mais penalização para esse modo
+
+    if em_stop_penalty:
+        melhor_conf *= 0.75  # regime que já causou stop recente = menos confiável
 
     melhor_conf = round(melhor_conf, 1)
 

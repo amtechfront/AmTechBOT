@@ -421,6 +421,65 @@ function drawTradeLevels() {
     }
 }
 
+// ============================================================================
+// SUPORTE / RESISTÊNCIA (pivôs locais, calculado no cliente — mesmo padrão
+// de EMA20/Bollinger acima, sem precisar de rota nova no backend)
+// ============================================================================
+function calcSupportResistance(data, lookback = 6, maxLevels = 2) {
+    if (!data || data.length < lookback * 2 + 1) return { support: [], resistance: [] };
+    const pivotHighs = [];
+    const pivotLows  = [];
+    for (let i = lookback; i < data.length - lookback; i++) {
+        const slice  = data.slice(i - lookback, i + lookback + 1);
+        const h = data[i].h, l = data[i].l;
+        if (h === Math.max(...slice.map(c => c.h))) pivotHighs.push(h);
+        if (l === Math.min(...slice.map(c => c.l))) pivotLows.push(l);
+    }
+    // Agrupa pivôs a menos de 0.15% um do outro — o "count" do cluster vira
+    // a força do nível (quantas vezes o preço reagiu perto dali).
+    function cluster(levels) {
+        const sorted = [...levels].sort((a, b) => a - b);
+        const clusters = [];
+        for (const lvl of sorted) {
+            const last = clusters[clusters.length - 1];
+            if (last && Math.abs(lvl - last.avg) / last.avg < 0.0015) {
+                last.sum += lvl; last.count++; last.avg = last.sum / last.count;
+            } else {
+                clusters.push({ sum: lvl, count: 1, avg: lvl });
+            }
+        }
+        return clusters.sort((a, b) => b.count - a.count).slice(0, maxLevels).map(c => c.avg);
+    }
+    return { resistance: cluster(pivotHighs), support: cluster(pivotLows) };
+}
+
+function clearSRLevels() {
+    if (!window.candleSeries) return;
+    (window.srLines || []).forEach(l => { try { window.candleSeries.removePriceLine(l); } catch (e) {} });
+    window.srLines = [];
+}
+
+function drawSupportResistance(data) {
+    if (!window.candleSeries) return;
+    clearSRLevels();
+    const { support, resistance } = calcSupportResistance(data);
+    window.srLines = [];
+    resistance.forEach((price, i) => {
+        window.srLines.push(window.candleSeries.createPriceLine({
+            price, title: i === 0 ? 'RESIST' : '', lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dotted,
+            color: 'rgba(255,180,180,0.55)', axisLabelVisible: true,
+        }));
+    });
+    support.forEach((price, i) => {
+        window.srLines.push(window.candleSeries.createPriceLine({
+            price, title: i === 0 ? 'SUPORTE' : '', lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dotted,
+            color: 'rgba(180,220,255,0.55)', axisLabelVisible: true,
+        }));
+    });
+}
+
 function updateChart(data, history) {
     if (!data || data.length === 0) return;
     if (!window.chartInstance) {
@@ -446,6 +505,7 @@ function updateChart(data, history) {
     if (window.bbUpperSeries) window.bbUpperSeries.setData(upper);
     if (window.bbLowerSeries) window.bbLowerSeries.setData(lower);
     drawTradeLevels();
+    drawSupportResistance(data);
     if (window.chartInstance) window.chartInstance.timeScale().fitContent();
 }
 
