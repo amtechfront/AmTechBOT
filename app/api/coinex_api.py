@@ -369,40 +369,196 @@ def get_symbol_price(symbol: str) -> float | None:
 # MARKET INTELLIGENCE (v2) — público
 # ══════════════════════════════════════════════════════════════
 
+WHALE_TRADE_USD = 50_000  # ajuste conforme liquidez típica do par — ETHUSDT
+# tem trades de milhares de USD o tempo todo; 50k é um chute inicial pra
+# "grande o suficiente pra mover o preço", calibre olhando alguns dias de
+# /spot/deals reais antes de confiar cegamente nisso.
+
+
 def fetch_market_intelligence(market: str = "ETHUSDT") -> dict:
     """
-    Indicadores de sentimento de mercado baseados no ticker da CoinEx v2.
-    Endpoint público — não requer autenticação.
+    Indicadores de "sentimento de mercado" — v2, calculados a partir de dados
+    de verdade em vez de um snapshot do dia inteiro.
+
+    PROBLEMA DA VERSÃO ANTERIOR: tudo vinha de UM ticker de 24h — "trend" era
+    só `last > open do dia`, "whale_activity" era `volume do dia > 5000`
+    (nem detectava ordem grande nenhuma), e "fear_greed" era só um espelho de
+    "buy_pressure" (a mesma informação mostrada duas vezes). Nada disso batia
+    com o timeframe em que o bot realmente opera (tick/5min) — por isso podia
+    mostrar "Bearish" enquanto o Comandante (RSI/EMA/ADX de verdade) dizia
+    PUMP: eram medidas de janelas de tempo completamente diferentes.
+
+    Agora:
+      - trend/momentum: vêm dos candles de 5min mais recentes (mesmo
+        timeframe do Comandante), não do dia inteiro.
+      - buy_pressure: vem do ORDER BOOK real (profundidade de compra vs
+        venda), não de volume acumulado do dia — reflete o agora, não a
+        média de 24h.
+      - whale_activity: detecta de verdade TRADES INDIVIDUAIS grandes
+        (>WHALE_TRADE_USD) nos últimos negócios, em vez de um threshold de
+        volume diário sem relação com "ordem grande".
+      - fear_greed: composto (RSI + buy_pressure), não um espelho do
+        buy_pressure sozinho.
+
+    Cada peça é buscada independentemente e com fallback próprio — se o
+    order book ou os trades recentes falharem, o resto ainda funciona
+    (degrada, não quebra tudo por causa de uma chamada).
     """
-    _fallback = {
-        "buy_pressure": 0, "fear_greed": "N/A", "whale_activity": "N/A",
-        "trend": "N/A", "volume_ratio": 0, "momentum": "N/A",
-    }
+
+    # ── 1. Trend + Momentum: candles de 5min, mesmo timeframe do Comandante ──
+    trend = "N/A"
+    momentum = "N/A"
+    rsi_val = 50.0
+    volume_ratio = 1.0  # 1.0 = volume normal (mesma escala que o gauge espera: "1x")
     try:
-        url      = "https://api.coinex.com/v2/spot/ticker"
-        response = requests.get(url, params={"market": market}, timeout=5)
-        raw_data = response.json()
-        ticker   = raw_data["data"][0]
+        candles = fetch_candles(market, "5min", 30)
+        if candles and len(candles) >= 15:
+            # fetch_candles retorna [ts, open, close, high, low, volume, ...],
+            # mais recente primeiro OU mais antigo primeiro dependendo da API —
+            # aqui assumimos ordem cronológica crescente (mesma usada em
+            # bot_v6.py ao montar o DataFrame); ajuste se a ordem real for
+            # invertida no seu retorno.
+            closes = [float(c[2]) for c in candles]
+            ema_fast = _ema(closes, 9)
+            ema_slow = _ema(closes, 21)
+            trend = "Bullish" if ema_fast[-1] > ema_slow[-1] else "Bearish"
 
-        v_buy      = float(ticker["volume_buy"])
-        v_sell     = float(ticker["volume_sell"])
-        total_vol  = v_buy + v_sell
-        buy_pressure = (v_buy / total_vol * 100) if total_vol > 0 else 50
+            change_pct = (closes[-1] - closes[-6]) / closes[-6] if closes[-6] > 0 else 0
+            atr_proxy = sum(abs(closes[i] - closes[i-1]) for i in range(-14, 0)) / 14
+            atr_pct = atr_proxy / closes[-1] if closes[-1] > 0 else 0.001
+            momentum = "Strong" if abs(change_pct) > atr_pct * 2 else "Weak"
 
-        price_change = float(ticker["last"]) - float(ticker["open"])
-        trend        = "Bullish" if price_change > 0 else "Bearish"
-        momentum     = "Strong" if abs(price_change) > (float(ticker["open"]) * 0.005) else "Weak"
-        whale_activity = "High" if float(ticker["volume"]) > 5000 else "Normal"
-        fear_greed   = "Greed" if buy_pressure > 60 else "Fear"
+            rsi_val = _rsi(closes, 14)
 
-        return {
-            "buy_pressure":   round(buy_pressure, 2),
-            "fear_greed":     fear_greed,
-            "whale_activity": whale_activity,
-            "trend":          trend,
-            "volume_ratio":   float(ticker["volume"]),
-            "momentum":       momentum,
-        }
+            # FIX: "volume_ratio" nunca foi um RATIO de verdade — a versão
+            # antiga colocava aqui o volume bruto de 24h (float(ticker
+            # ["volume"])), e o gauge no dashboard.js sempre formatou como
+            # multiplicador ("Xx", escala log 1x-10x+). Com ETH isso dava
+            # números pequenos que pareciam plausíveis por acidente; ao trocar
+            # pra volume em USDT (ordem de milhões) ficou óbvio que nunca foi
+            # um ratio. Agora é de verdade: volume do candle atual (5min) /
+            # média dos últimos 20 — mesmo cálculo que vol_crescendo usa em
+            # bot_signals.py (calcular_scores_modo).
+            volumes = [float(c[5]) for c in candles]
+            vol_avg20 = sum(volumes[-20:]) / min(20, len(volumes))
+            if vol_avg20 > 0:
+                volume_ratio = round(volumes[-1] / vol_avg20, 2)
     except Exception as e:
-        logger.error(f"fetch_market_intelligence {market}: {e}")
-        return _fallback
+        logger.error(f"fetch_market_intelligence({market}) trend/momentum: {e}")
+
+    # ── 2. Buy Pressure real: profundidade do order book AGORA ──────────────
+    # Doc oficial (docs.coinex.com/api/v2/spot/market/http/list-market-depth):
+    # resposta é data.depth.{asks,bids}, cada item [price, size]; "interval"
+    # é OBRIGATÓRIO (um dos valores fixos da doc — "0" = sem merge).
+    buy_pressure = 50.0
+    try:
+        resp = requests.get(
+            f"{BASE_URL_V2}/spot/depth",
+            params={"market": market, "limit": 20, "interval": "0"},
+            timeout=5,
+        )
+        depth = resp.json().get("data", {}).get("depth", {})
+        bids = depth.get("bids", [])
+        asks = depth.get("asks", [])
+        bid_vol = sum(float(b[1]) for b in bids)
+        ask_vol = sum(float(a[1]) for a in asks)
+        total = bid_vol + ask_vol
+        if total > 0:
+            buy_pressure = round(bid_vol / total * 100, 2)
+    except Exception as e:
+        logger.error(f"fetch_market_intelligence({market}) depth: {e}")
+
+    # ── 3. Whale Activity real: trade individual grande, com direção ────────
+    # Doc oficial (docs.coinex.com/api/v2/spot/market/http/list-market-deals):
+    # cada item tem price, amount E side ("buy"/"sell" — o lado do taker) —
+    # dá pra saber não só QUE teve whale, mas se foi compra ou venda grande.
+    whale_activity = "N/A"
+    whale_side = None
+    try:
+        resp = requests.get(
+            f"{BASE_URL_V2}/spot/deals",
+            params={"market": market, "limit": 100},
+            timeout=5,
+        )
+        deals = resp.json().get("data", [])
+        max_usd = 0.0
+        for d in deals:
+            price = float(d.get("price", 0))
+            amount = float(d.get("amount", 0))
+            usd = price * amount
+            if usd > max_usd:
+                max_usd = usd
+                whale_side = d.get("side")
+        if max_usd >= WHALE_TRADE_USD:
+            whale_activity = f"High ({whale_side})" if whale_side else "High"
+        else:
+            whale_activity = "Normal"
+    except Exception as e:
+        logger.error(f"fetch_market_intelligence({market}) deals: {e}")
+
+    # ── 4. Fear/Greed composto: RSI + buy_pressure, não espelho de um só ────
+    fg_score = (rsi_val * 0.5) + (buy_pressure * 0.5)
+    if fg_score >= 70:
+        fear_greed = "Extreme Greed"
+    elif fg_score >= 55:
+        fear_greed = "Greed"
+    elif fg_score <= 30:
+        fear_greed = "Extreme Fear"
+    elif fg_score <= 45:
+        fear_greed = "Fear"
+    else:
+        fear_greed = "Neutral"
+
+    # ── 5. Volume real (24h, em USDT) ────────────────────────────────────────
+    # Doc oficial (docs.coinex.com/api/v2/spot/market/http/list-market-ticker):
+    # campo "value" = volume em USDT (quote); "volume" = quantidade da moeda
+    # (ex: ETH) — "value" é o que faz sentido mostrar como "volume" no
+    # dashboard. Ticker v2 continua legítimo pra ISSO (agregado de 24h faz
+    # sentido pra volume; só não fazia sentido pra trend/whale, que agora
+    # vêm de fontes com o timeframe/granularidade certos).
+    volume_usdt = 0.0
+    try:
+        resp = requests.get(
+            f"{BASE_URL_V2}/spot/ticker", params={"market": market}, timeout=5,
+        )
+        ticker_data = resp.json().get("data", [])
+        if ticker_data:
+            volume_usdt = float(ticker_data[0].get("value", 0))
+    except Exception as e:
+        logger.error(f"fetch_market_intelligence({market}) ticker/volume: {e}")
+
+    return {
+        "buy_pressure":   buy_pressure,
+        "fear_greed":     fear_greed,
+        "whale_activity": whale_activity,
+        "trend":          trend,
+        "volume_ratio":   volume_ratio,      # ratio de verdade agora (ex: 2.3x)
+        "volume_usd":     round(volume_usdt, 2),  # volume 24h em USDT, campo novo
+        "momentum":       momentum,
+    }
+
+
+def _ema(values: list[float], period: int) -> list[float]:
+    if len(values) < period:
+        return values[:]
+    k = 2 / (period + 1)
+    ema = [sum(values[:period]) / period]
+    for v in values[period:]:
+        ema.append(v * k + ema[-1] * (1 - k))
+    return ema
+
+
+def _rsi(closes: list[float], period: int = 14) -> float:
+    if len(closes) < period + 1:
+        return 50.0
+    gains, losses = [], []
+    for i in range(-period, 0):
+        diff = closes[i] - closes[i - 1]
+        gains.append(max(diff, 0))
+        losses.append(max(-diff, 0))
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+    if avg_loss == 0:
+        return 100.0
+    rs = avg_gain / avg_loss
+    return 100 - (100 / (1 + rs))

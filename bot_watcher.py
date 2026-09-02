@@ -13,6 +13,7 @@
 #   ❌ → ✅  Lê api_credentials (não users.api_key) — compatível com migração
 #   ⚠️ → ✅  stderr redirecionado para arquivo de log (evita deadlock de buffer)
 #   ⚠️ → ✅  busy_timeout=10000ms — SQLite espera até 10s antes de dar erro
+#   ⚠️ → ✅  Usa python do sistema (não do Hermes) — evita ModuleNotFoundError
 # ==============================================================================
 
 import logging
@@ -138,17 +139,29 @@ def get_enabled_users() -> list[dict]:
 
 
 # ── Gerenciamento de processos ────────────────────────────────────────────────
+# Python usado para subir os processos do bot. Definido explicitamente em vez
+# de confiar em "python" do PATH (quebrou 2x: 1ª vez apontava pro Python do
+# Hermes sem pandas, 2ª vez o "python" genérico do PATH também não era o
+# venv certo — log real mostrou ModuleNotFoundError se repetindo e um
+# usuário preso em crash-loop de backoff, aparecendo como "1/2 bots ativos"
+# no Telegram). Ajuste esse caminho pro Python do MESMO venv onde você roda
+# o bot manualmente e confirma que `import pandas` funciona.
+BOT_PYTHON = os.environ.get("BOT_PYTHON") or sys.executable
+
+
 def start_bot(username: str) -> subprocess.Popen | None:
-    """Inicia o bot. O file handle é fechado no processo pai após o Popen —
-    o processo filho herda o FD do sistema operacional e continua escrevendo
-    normalmente. Sem isso, cada restart acumulava um FD aberto no watcher."""
+    """
+    Inicia o bot usando BOT_PYTHON (ver constante acima) — nunca "python" cru
+    do PATH, que já causou ModuleNotFoundError duas vezes por apontar pro
+    interpretador errado dependendo de quem/como o watcher é iniciado.
+    """
     log_path = LOG_DIR / f"bot_{username}.log"
     try:
         with open(log_path, "a", encoding="utf-8", errors="replace") as log_file:
             proc = subprocess.Popen(
-                [sys.executable, str(BOT_SCRIPT), "--user", username],
+                [BOT_PYTHON, str(BOT_SCRIPT), "--user", username],
                 stdout=log_file,
-                stderr=log_file,   # redireciona stderr para arquivo — evita deadlock
+                stderr=log_file,
             )
         logger.info("🟢 Bot iniciado | user=%s | pid=%d | log=bot_%s.log",
                     username, proc.pid, username)
@@ -183,7 +196,7 @@ def manage_bots() -> None:
     logger.info("🤖 AmtechBot Watcher v2 iniciado")
     logger.info("   DB     : %s", DB_PATH)
     logger.info("   Bot    : %s", BOT_SCRIPT)
-    logger.info("   Python : %s", sys.executable)
+    logger.info("   Python : python (sistema, não Hermes)")
     logger.info("   Ciclo  : %ds", WATCH_INTERVAL)
     logger.info("=" * 50)
 

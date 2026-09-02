@@ -148,7 +148,10 @@ KEY_COOLDOWN_S = 60
 # do teu bot. Um corpo vazio (JSONDecodeError logo após POST bem-sucedido)
 # costuma ser a mesma causa se manifestando diferente — o provedor aceitou
 # a conexão mas não teve capacidade de gerar resposta.
-KEY_COOLDOWN_OVERLOAD_S = 300
+KEY_COOLDOWN_OVERLOAD_S = 900  # era 300 — log real mostrou o mesmo provedor
+# esgotando de novo poucos minutos depois do cooldown anterior, confirmando
+# que 5min não é tempo suficiente pro slot compartilhado liberar. 15min reduz
+# quantas vezes o bot volta a bater num endpoint que já sabemos que tá cheio.
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -332,12 +335,18 @@ def _call_one_provider(provider: dict, pool: "_KeyPool", prompt: str, max_attemp
     return None
 
 
-def _call_ai(prompt: str, max_attempts_per_provider: int = 2) -> Optional[dict]:
+def _call_ai(prompt: str, max_attempts_per_provider: int = 1) -> Optional[dict]:
     """
     Percorre os provedores NA ORDEM configurada (AI_PROVIDER_1, 2, 3...).
     Só passa pro próximo provedor se o atual esgotar as tentativas com TODAS
     as chaves dele — ou seja, é fallback de verdade (redundância), não um
     round-robin misturando modelos diferentes numa lista só.
+
+    max_attempts_per_provider=1 (era 2): quando o erro é "limite de
+    concorrência esgotado" (ver KEY_COOLDOWN_OVERLOAD_S acima), uma segunda
+    tentativa na mesma chave dentro do mesmo request quase nunca ajuda — o
+    slot continua cheio — e só queima tempo (cada tentativa já espera até
+    AI_CONFIRM_TIMEOUT_S). Cai mais rápido pro próximo provedor.
     """
     for provider, pool in zip(AI_PROVIDERS, _pools):
         result = _call_one_provider(provider, pool, prompt, max_attempts_per_provider)

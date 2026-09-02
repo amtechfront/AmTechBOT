@@ -572,11 +572,22 @@ def _calc_dynamic_stop(buy_price: float, atr_pct: float) -> float:
 # ══════════════════════════════════════════════════════════════════════════════
 # 🏦 EXCHANGE HELPERS
 # ══════════════════════════════════════════════════════════════════════════════
+_STEP_SIZE_CACHE: dict[str, float] = {}
+
+
 def get_step_size(symbol: str) -> float:
+    # Cacheado: stepSize de um par não muda em runtime, e antes essa era uma
+    # chamada de rede (get_symbol_info) repetida em TODA venda — inclusive no
+    # caminho fast=True do VELOCITY CRASH, contribuindo para os 4-6s de atraso
+    # entre detecção e execução vistos no log (3 chamadas de API em série).
+    if symbol in _STEP_SIZE_CACHE:
+        return _STEP_SIZE_CACHE[symbol]
     try:
         info = get_symbol_info(API_KEY, API_SECRET, symbol)
         if info and "stepSize" in info:
-            return float(info["stepSize"])
+            step = float(info["stepSize"])
+            _STEP_SIZE_CACHE[symbol] = step
+            return step
     except Exception as e:
         logger.warning(f"stepSize {symbol}: {e}")
     return DEFAULT_QTY_STEP
@@ -612,21 +623,30 @@ def safe_cancel_orders(symbol: str) -> None:
 # ══════════════════════════════════════════════════════════════════════════════
 def place_sell_with_retry(symbol: str, qty_intended: float, fast: bool = False) -> tuple[bool, float]:
     """
-    fast=True pula safe_cancel_orders()+sleep(0.5). Usado no VELOCITY CRASH:
-    log mostrou perdas de até -1.48% num gatilho de só 0.35% — o meio segundo
-    de cancelamento (mais delay de retry se a 1ª tentativa falhar) dava tempo
-    de sobra pro preço continuar caindo antes da ordem sair. Prioridade nesse
-    cenário é velocidade, não limpar ordens pendentes primeiro.
+    fast=True pula: (1) safe_cancel_orders()+sleep(0.5), e (2) a consulta de
+    posição real na exchange (get_real_position_qty) — cada uma é um round-trip
+    de rede à CoinEx. Log mostrou 4-6s consistentes entre VELOCITY CRASH e
+    VELOCITY EXIT em TODOS os casos, mesmo após o fix anterior — porque aquele
+    fix só removia o sleep local; as 2 chamadas de API em série antes da
+    venda (get_step_size + get_real_position_qty) continuavam lá. get_step_size
+    agora é cacheado (não muda em runtime). Em modo fast, confia na quantidade
+    que o bot já tem localmente (pos["quantity"]) em vez de reconsultar —
+    aceitável porque o objetivo aqui é sair o mais rápido possível; um
+    pequeno desalinhamento de qty (ex: já vendeu parcial via TP) é resolvido
+    pelo próprio round_qty/min() se ainda quisermos ser conservadores.
     """
     if not fast:
         safe_cancel_orders(symbol)
         time.sleep(0.5)
-    real = get_real_position_qty(symbol)
     step = get_step_size(symbol)
 
-    if real <= 0:
-        logger.warning(f"⚠️ {symbol}: posição real = 0")
-        return False, 0.0
+    if fast:
+        real = qty_intended
+    else:
+        real = get_real_position_qty(symbol)
+        if real <= 0:
+            logger.warning(f"⚠️ {symbol}: posição real = 0")
+            return False, 0.0
 
     sell = round_qty(min(qty_intended, real), step)
     if sell <= 0:
@@ -1208,6 +1228,43 @@ def run_bot() -> None:
                     else:
                         continue
 
+                # FIX: o Comandante (definir_modo_operacional, calculado no
+                # loop de 5min) nunca era consultado pelos caminhos de TICK —
+                # PUMP_TICK/VERTICAL disparavam com suas próprias regras,
+                # cegos ao regime macro que o Comandante já tinha concluído.
+                # Não exige concordância total (TICK precisa ser rápido, o
+                # Comandante só atualiza a cada 5min) — só bloqueia quando os
+                # dois estão em contradição clara: Comandante já decidiu
+                # REVERSAL (viés de queda) e o TICK quer comprar PUMP mesmo
+                # assim. Exceção: sinal muito_forte/via_grind ainda passa,
+                # porque um pump real e forte pode legitimamente reverter um
+                # contexto de REVERSAL que ainda não foi reclassificado.
+                if _current_mode.get(symbol) == "REVERSAL" and not (
+                    _vertical_info.get("via_grind") or _vertical_info.get("muito_forte")
+                ):
+                    logger.info(
+                        f"🔶 TICK PUMP{' VERTICAL' if _is_vertical else ''} {symbol} bloqueado: "
+                        f"Comandante em REVERSAL — contexto contraditório e sinal não é forte o suficiente"
+                    )
+                    continue
+
+                # FIX: STOP PENALTY (_in_stop_penalty) só era checado no path
+                # REVERSAL — nos caminhos de TICK, a penalidade de 60min após
+                # stop era cosmética (log avisava, mas nada bloqueava). No log
+                # real (20-21/ago), stop às 22:15 e nova entrada PUMP_TICK já
+                # às 22:48 (33min depois), sem nenhum filtro extra, resultando
+                # em outro stop de -2%. Agora, durante a penalidade, só entra
+                # se for muito_forte/via_grind — mesmo padrão já usado pra
+                # ignorar o gate de extensão, aqui pra não travar um pump real.
+                if _in_stop_penalty(symbol) and not (
+                    _vertical_info.get("via_grind") or _vertical_info.get("muito_forte")
+                ):
+                    logger.info(
+                        f"🔶 TICK PUMP{' VERTICAL' if _is_vertical else ''} {symbol} bloqueado: "
+                        f"em stop-penalty e sinal não é forte o suficiente pra ignorá-la"
+                    )
+                    continue
+
                 mtf_tick = fetch_mtf_context(symbol)
 
                 # AJUSTADO 20/ago: is_near_range_top() removido do path de TICK
@@ -1443,6 +1500,7 @@ def run_bot() -> None:
                         df5=df,
                         symbol=symbol,
                         trades_recentes=_trades_rec,
+                        em_stop_penalty=_in_stop_penalty(symbol),
                     )
 
                     _scores_dashboard = calcular_scores_modo(df)
