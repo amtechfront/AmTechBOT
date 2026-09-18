@@ -546,10 +546,15 @@ def validate_credentials(raw_data: dict) -> tuple[dict, list[str]]:
     api_key    = str(raw_data.get("api_key",    "")).strip()
     secret_key = str(raw_data.get("secret_key", "")).strip()
 
+    # Limiares ajustados para a Bybit (migração da CoinEx, set/2026):
+    # API keys da Bybit costumam ter ~18-20 caracteres — mais curtas que
+    # as da CoinEx (32+) — então o limiar antigo de 20 rejeitava chaves
+    # válidas da Bybit. Secrets continuam sendo strings longas (~36
+    # caracteres) então esse limiar não precisou mudar.
     if not api_key:
         errors.append("api_key é obrigatória.")
-    elif len(api_key) < 20:
-        errors.append("api_key parece muito curta (mínimo 20 caracteres).")
+    elif len(api_key) < 15:
+        errors.append("api_key parece muito curta (mínimo 15 caracteres).")
 
     if not secret_key:
         errors.append("secret_key é obrigatória.")

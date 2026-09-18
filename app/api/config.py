@@ -22,9 +22,10 @@ if not ENCRYPTION_KEY:
     raise ValueError("❌ ENCRYPTION_KEY não definida no .env! O sistema não pode proteger as APIs.")
 
 # ── URLs ──────────────────────────────────────────────────────────────────────
-BASE_URL    = "https://api.coinex.com"   # raiz — v1 e v2 adicionam sufixo
-BASE_URL_V1 = "https://api.coinex.com/v1"
-BASE_URL_V2 = "https://api.coinex.com/v2"
+# Bybit V5 — migração da CoinEx (encerrando atividades, mercado à vista
+# fecha 29/09/2026). BYBIT_TESTNET=False → produção (api.bybit.com),
+# usando a chave real gerada em bybit.com (não testnet.bybit.com).
+BYBIT_TESTNET = False
 
 # ── Parâmetros do bot ─────────────────────────────────────────────────────────
 SYMBOLS            = ["ETHUSDT"]

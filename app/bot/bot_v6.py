@@ -107,14 +107,12 @@ from app.bot.bot_signals import (
     MOMENTUM_WEAK_LOOKBACK, MOMENTUM_WEAK_RATIO,
     MOMENTUM_WEAK_TRIGGER_ADJUST, MOMENTUM_WEAK_RATCHET_ADJUST,
     VELOCITY_CRASH_THRESHOLD,
+    VELOCITY_CRASH_ATR_REFERENCE_PCT, VELOCITY_CRASH_ADJUST_MIN, VELOCITY_CRASH_ADJUST_MAX,
 )
 # Confirmação por IA — auxiliar, não-bloqueante, desligada por padrão
 # (AI_CONFIRM_ENABLED=0). Ver bot_ai_confirm.py pro porquê do desenho.
 from app.bot.bot_ai_confirm import get_ai_confirmation_async, AI_CONFIRM_TIMEOUT_S, AI_CONFIRM_ENABLED, AI_FAILSAFE_RISK_MULTIPLIER
-from app.api.coinex_api import (
-    fetch_candles, get_balance, place_market_order,
-    cancel_all_orders, get_position, get_symbol_info,
-)
+from app.api.bybit_api import fetch_candles, get_balance, place_market_order, cancel_all_orders, get_position, get_symbol_info, get_symbol_price, fetch_market_intelligence
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 🧠 COMANDANTE v2 — Scores de confiança + histerese + pesos por performance
@@ -215,7 +213,11 @@ COOLDOWN_AFTER_STOP     = 360
 COOLDOWN_AFTER_BREAKEVEN = 240
 STOP_COOLDOWN_PENALTY   = 3600
 TAKE_PROFIT_PARTIAL_PCT = 0.025
-TAKE_PROFIT_PARTIAL_QTY = 0.50
+# ERA 0.50 — com capital de risco pequeno (visto no log real: ~$16-40),
+# fatiar meio a meio deixa tanto a parcial quanto o resto perigosamente perto
+# de MIN_ORDER_USDT (abaixo). 0.35 protege uma fatia menor mas garante mais
+# margem contra o mínimo dos dois lados. Ajustável via user_data["tp_partial_qty"].
+TAKE_PROFIT_PARTIAL_QTY = 0.35
 MIN_CAPITAL_FOR_PUMP    = 20.0
 MIN_ORDER_USDT          = 10.0
 
@@ -490,7 +492,7 @@ def load_live_config() -> None:
         STOP_LOSS_PERCENT       = _safe_float(user_data.get("stop_loss"),             0.013)  # ← OTIMIZADO
         MIN_PROFIT_TO_TRAIL     = _safe_float(user_data.get("min_profit_to_trail"),   0.016)  # ← OTIMIZADO
         TAKE_PROFIT_PARTIAL_PCT = _safe_float(user_data.get("tp_partial_pct"),        0.025)
-        TAKE_PROFIT_PARTIAL_QTY = _safe_float(user_data.get("tp_partial_qty"),        0.50)
+        TAKE_PROFIT_PARTIAL_QTY = _safe_float(user_data.get("tp_partial_qty"),        0.35)
         RISK_PER_TRADE          = _safe_float(user_data.get("risk_per_trade"),        0.95)
         BREAKEVEN_TRIGGER_PCT   = _safe_float(user_data.get("breakeven_trigger_pct"), 0.009)
 
@@ -991,15 +993,27 @@ def run_bot() -> None:
                     pos["max_price"] = price
                     _save_single_position(symbol, pos)
 
+                # ATR calculado uma vez por tick e reaproveitado tanto no guard de
+                # velocidade quanto no ajuste do breakeven (era chamado só depois,
+                # duplicando a ideia de "escala por ATR" sem aplicar no velocity).
+                _atr_val_be, _atr_pct_be, _momentum_fraco = _get_current_atr(symbol, pos["buy_price"])
+
                 _last_tick_price = pos.get("last_tick_price")
                 pos["last_tick_price"] = price
                 if _last_tick_price and _last_tick_price > 0:
                     _tick_velocity = (price - _last_tick_price) / _last_tick_price
-                    if _tick_velocity <= -VELOCITY_CRASH_THRESHOLD:
+                    _vc_adjust = (
+                        (_atr_pct_be / VELOCITY_CRASH_ATR_REFERENCE_PCT)
+                        if VELOCITY_CRASH_ATR_REFERENCE_PCT > 0 else 1.0
+                    )
+                    _vc_adjust = max(VELOCITY_CRASH_ADJUST_MIN, min(VELOCITY_CRASH_ADJUST_MAX, _vc_adjust))
+                    velocity_threshold_dyn = VELOCITY_CRASH_THRESHOLD * _vc_adjust
+                    if _tick_velocity <= -velocity_threshold_dyn:
                         v_tag = "BREAKEVEN" if pos.get("breakeven_active") else "STOP"
                         logger.warning(
                             f"⚡🔻 VELOCITY CRASH {symbol} | queda de {_tick_velocity*100:.2f}% "
-                            f"entre ticks | saída imediata"
+                            f"entre ticks (threshold_din={velocity_threshold_dyn*100:.2f}%, "
+                            f"atr%={_atr_pct_be*100:.2f}) | saída imediata"
                         )
                         ok, ep = place_sell_with_retry(symbol, pos["quantity"], fast=True)
                         if ok:
@@ -1016,7 +1030,6 @@ def run_bot() -> None:
                         continue
                 _save_single_position(symbol, pos)
 
-                _atr_val_be, _atr_pct_be, _momentum_fraco = _get_current_atr(symbol, pos["buy_price"])
                 _adjust = (_atr_pct_be / BREAKEVEN_ATR_REFERENCE_PCT) if BREAKEVEN_ATR_REFERENCE_PCT > 0 else 1.0
                 _adjust = max(BREAKEVEN_ATR_ADJUST_MIN, min(BREAKEVEN_ATR_ADJUST_MAX, _adjust))
                 breakeven_trigger_dyn = BREAKEVEN_TRIGGER_PCT * _adjust
@@ -1099,25 +1112,52 @@ def run_bot() -> None:
                     continue
 
                 if not pos.get("tp_partial_done") and profit >= TAKE_PROFIT_PARTIAL_PCT:
-                    pqty = pos["quantity"] * TAKE_PROFIT_PARTIAL_QTY
-                    ok, ep = place_sell_with_retry(symbol, pqty)
-                    if ok:
-                        pu, pp = _calc_pnl_net(pos["buy_price"], ep, pqty)
-                        update_trade_result_db(
-                            trade_ref   = pos["trade_ref"],
-                            user_id     = CTX.user_id,
-                            pnl_pct     = pp,
-                            pnl_usd     = pu,
-                            exit_reason = "TP_PARTIAL",
-                        )
-                        pos["quantity"]        -= pqty
-                        pos["tp_partial_done"]  = True
-                        _save_single_position(symbol, pos)
-                        logger.info(f"✅ TP PARCIAL {symbol} @${ep:.2f} | ${pu:+.2f}")
-                        _notify_sell_safe(symbol, ep, pqty, pu, pp, "TP_PARTIAL")
-                    else:
+                    pqty          = pos["quantity"] * TAKE_PROFIT_PARTIAL_QTY
+                    pqty_notional = pqty * price
+                    resto_notional = (pos["quantity"] - pqty) * price
+
+                    # DIAGNÓSTICO (set/2026): TP_PARTIAL nunca apareceu no log real
+                    # de contas pequenas. Suspeita — confirmada aqui — é que o
+                    # branch de falha (linha antiga "else: tp_partial_done=True")
+                    # nunca logava o motivo, então uma rejeição por notional abaixo
+                    # de MIN_ORDER_USDT (comum com capital de risco pequeno, ex.
+                    # ~$16-40) ficava invisível — o bot simplesmente desistia do
+                    # parcial pra sempre naquela posição, sem deixar rastro.
+                    # Agora valida ANTES de tentar (evita bater na exchange à toa)
+                    # e loga sempre, em todos os ramos.
+                    if pqty_notional < MIN_ORDER_USDT or resto_notional < MIN_ORDER_USDT:
                         pos["tp_partial_done"] = True
                         _save_single_position(symbol, pos)
+                        logger.warning(
+                            f"⚠️ TP PARCIAL pulado {symbol} | parcial=${pqty_notional:.2f} "
+                            f"resto=${resto_notional:.2f} | abaixo do mínimo "
+                            f"(${MIN_ORDER_USDT:.2f}) — capital pequeno demais pra "
+                            f"fatiar; seguindo só com trailing/stop integral"
+                        )
+                    else:
+                        ok, ep = place_sell_with_retry(symbol, pqty)
+                        if ok:
+                            pu, pp = _calc_pnl_net(pos["buy_price"], ep, pqty)
+                            update_trade_result_db(
+                                trade_ref   = pos["trade_ref"],
+                                user_id     = CTX.user_id,
+                                pnl_pct     = pp,
+                                pnl_usd     = pu,
+                                exit_reason = "TP_PARTIAL",
+                            )
+                            pos["quantity"]        -= pqty
+                            pos["tp_partial_done"]  = True
+                            _save_single_position(symbol, pos)
+                            logger.info(f"✅ TP PARCIAL {symbol} @${ep:.2f} | ${pu:+.2f}")
+                            _notify_sell_safe(symbol, ep, pqty, pu, pp, "TP_PARTIAL")
+                        else:
+                            pos["tp_partial_done"] = True
+                            _save_single_position(symbol, pos)
+                            logger.warning(
+                                f"⚠️ TP PARCIAL falhou na exchange {symbol} | "
+                                f"pqty={pqty:.6f} (${pqty_notional:.2f}) — ordem não "
+                                f"executada, seguindo sem parcial nesta posição"
+                            )
 
                 if not pos.get("trailing_active") and profit >= MIN_PROFIT_TO_TRAIL:
                     pos["trailing_active"] = True
@@ -1302,7 +1342,7 @@ def run_bot() -> None:
                         )
                         continue
 
-                mtf_ok, mtf_reason = is_higher_tf_aligned(mtf_tick, mode="PUMP")
+                mtf_ok, mtf_reason = is_higher_tf_aligned(mtf_tick, mode="PUMP", price=price_tick)
                 if not mtf_ok:
                     logger.warning(f"🚫 TICK PUMP {symbol} bloqueado MTF: {mtf_reason}")
                     continue
@@ -1647,7 +1687,7 @@ def run_bot() -> None:
                                     f"{RANGE_TOP_LOOKBACK_CANDLES} candles (${_rm:.2f}) — possível topo de range"
                                 )
                             else:
-                                mtf_ok, mtf_reason = is_higher_tf_aligned(mtf, mode="PUMP")
+                                mtf_ok, mtf_reason = is_higher_tf_aligned(mtf, mode="PUMP", price=price)
                                 if not mtf_ok:
                                     logger.warning(f"🚫 PUMP {symbol} bloqueado pelo MTF: {mtf_reason}")
                                     continue

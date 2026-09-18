@@ -520,7 +520,7 @@ def _upsert_api_credentials(user_id: int, api_key_enc: str, secret_key_enc: str)
             db.session.execute(
                 db.text("""
                     INSERT INTO api_credentials (user_id, exchange, api_key, secret_key, created_at, updated_at)
-                    VALUES (:uid, 'coinex', :ak, :sk, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    VALUES (:uid, 'bybit', :ak, :sk, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """),
                 {"uid": user_id, "ak": api_key_enc, "sk": secret_key_enc}
             )
@@ -555,10 +555,10 @@ def auth_required(f):
 # 🎛️  MÓDULOS DO BOT (com fallback DEMO)
 # ══════════════════════════════════════════════════════════════════════════════
 try:
-    from app.api.coinex_api import fetch_candles, get_balance, fetch_market_intelligence
+    from app.api.bybit_api import fetch_candles, get_balance, fetch_market_intelligence
 
     BOT_CONNECTED = True
-    logger.info("Módulos CoinEx importados com sucesso.")
+    logger.info("Módulos Bybit importados com sucesso.")
 except ImportError as e:
     logger.warning(f"Módulos locais não encontrados ({e}) — modo DEMO ativo.")
     BOT_CONNECTED = False
@@ -822,7 +822,7 @@ def background_updater() -> None:
                     if candles_raw:
                         df = pd.DataFrame(
                             candles_raw,
-                            columns=["ts", "open", "close", "high", "low", "volume", "amount"],
+                            columns=["ts", "open", "high", "low", "close", "volume", "amount"],
                         )
                         for col in ["open", "high", "low", "close", "volume"]:
                             df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -1195,7 +1195,7 @@ def get_credentials():
     user = _current_user()
     if not user:
         return jsonify({
-            "has_api_key": False, "has_secret_key": False, "exchange": "coinex",
+            "has_api_key": False, "has_secret_key": False, "exchange": "bybit",
             "has_2fa": False,
         })
 
@@ -1220,7 +1220,7 @@ def get_credentials():
     return jsonify({
         "has_api_key":    has_creds,
         "has_secret_key": has_creds,
-        "exchange": "coinex",
+        "exchange": "bybit",
         "has_2fa": bool(user.totp_secret),
         "updated_at": updated_at,  # ISO string ou None — usado pelo /api/credentials/age
     })
@@ -1661,7 +1661,7 @@ def api_state():
             if candles_raw:
                 df = pd.DataFrame(
                     candles_raw,
-                    columns=["ts", "open", "close", "high", "low", "volume", "amount"],
+                    columns=["ts", "open", "high", "low", "close", "volume", "amount"],
                 )
                 for col in ["open", "high", "low", "close", "volume"]:
                     df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -1764,37 +1764,40 @@ def api_state():
             "current_price": price,
             "pnl_pct":   round(((price / bp) - 1) * 100, 3) if bp else 0,
             "pnl_usd":   round((price - bp) * qty,        4) if bp else 0,
-            "stop_price":  round(bp * (1 - pos.get("dynamic_stop_pct", 0.013)), 4),  # ← usa SL real
-            "trail_price": round(pos.get("dynamic_stop", bp * 0.987), 4),             # ← usa trail real
+            # BUG CORRIGIDO (set/2026): "stop_price" buscava a chave
+            # "dynamic_stop_pct", que bot_v6.py nunca grava na posição — só
+            # existe "dynamic_stop" (preço absoluto). O .get() caía sempre no
+            # fallback hardcoded de 0.013 (1.3%), então o campo "Stop" do
+            # dashboard nunca refletia o STOP_LOSS_PERCENT real configurado
+            # pelo usuário; quem mostrava o valor real era o campo "Trail".
+            # Agora os dois refletem a mesma fonte de verdade (dynamic_stop),
+            # já que bot_v6.py mantém um único stop evolutivo, não dois
+            # valores separados de stop-inicial vs trailing.
+            "stop_price":  round(pos.get("dynamic_stop", bp * 0.987), 4),
+            "trail_price": round(pos.get("dynamic_stop", bp * 0.987), 4),
         }
 
     market_ticker = {}
     try:
         r = requests.get(
-            "https://api.coinex.com/v2/spot/ticker?market=ETHUSDT", timeout=4
+            "https://api.bybit.com/v5/market/tickers",
+            params={"category": "spot", "symbol": "ETHUSDT"},
+            timeout=4,
         )
         j = r.json()
-        t = (
-            j.get("data", [{}])[0]
-            if isinstance(j.get("data"), list)
-            else j.get("data", {})
-        )
-        
-        last_price = float(t.get("last", 0))
-        open_price = float(t.get("open", 0))
+        tickers = j.get("result", {}).get("list", []) if j.get("retCode") == 0 else []
+        t = tickers[0] if tickers else {}
 
-        # Calcular a variação percentual (se open_price for 0, evita erro de divisão)
-        if open_price > 0:
-            change_pct = ((last_price - open_price) / open_price) * 100
-        else:
-            change_pct = 0.0
-            
+        last_price = float(t.get("lastPrice", 0))
+        # Bybit já entrega a variação 24h pronta (fração decimal, ex: 0.0123 = +1.23%)
+        change_pct = float(t.get("price24hPcnt", 0)) * 100
+
         market_ticker = {
             "change_24h": round(change_pct, 2),
-            "index_price": round(float(t.get("last",        0)), 2),
-            "high_24h":    round(float(t.get("high",        0)), 2),
-            "low_24h":     round(float(t.get("low",         0)), 2),
-            "vol_eth":     round(float(t.get("volume",      0)) / 1_000, 1),
+            "index_price": round(last_price, 2),
+            "high_24h":    round(float(t.get("highPrice24h", 0)), 2),
+            "low_24h":     round(float(t.get("lowPrice24h",  0)), 2),
+            "vol_eth":     round(float(t.get("volume24h",    0)) / 1_000, 1),
         }
     except Exception as exc:
         logger.debug(f"[ticker24h] erro: {exc}")
@@ -1949,7 +1952,7 @@ def api_stats():
 @rate_limit(limit=10, per=60)
 def api_test_connection():
     """
-    Testa a conectividade com a CoinEx usando as credenciais do usuário logado.
+    Testa a conectividade com a Bybit usando as credenciais do usuário logado.
     Chamado pelo botão "🔌 Testar" na aba API Settings do dashboard.
     BUG CORRIGIDO: rota era chamada no dashboard.js mas não existia no server → 404.
     """
@@ -1981,7 +1984,7 @@ def api_test_connection():
 def api_market():
     # SEGURANÇA: sistema opera exclusivamente ETH/USDT — não há motivo de
     # negócio para aceitar qualquer string aqui. Reduz a superfície de
-    # ataque contra fetch_market_intelligence() (coinex_api.py), que não
+    # ataque contra fetch_market_intelligence() (bybit_api.py), que não
     # temos como auditar o parsing interno de `market` neste momento.
     ALLOWED_MARKETS = {"ETHUSDT"}
     market = request.args.get("market", "ETHUSDT").upper()
@@ -2001,17 +2004,20 @@ def auth_price():
 @login_required
 def auth_market_ticker():
     try:
-        r    = requests.get("https://api.coinex.com/v1/market/ticker/all", timeout=5)
+        r    = requests.get(
+            "https://api.bybit.com/v5/market/tickers",
+            params={"category": "spot"}, timeout=5,
+        )
         data = r.json()
-        if data and data.get("code") == 0:
-            ticker = data["data"]["ticker"]
+        if data and data.get("retCode") == 0:
+            ticker_list = data.get("result", {}).get("list", [])
+            ticker = {t["symbol"]: t for t in ticker_list}
             result = {}
             for coin, key in [("ETH", "ETHUSDT"), ("BTC", "BTCUSDT"), ("SOL", "SOLUSDT")]:
                 t = ticker.get(key)
                 if t:
-                    last   = float(t["last"])
-                    op     = float(t.get("open", last))
-                    change = ((last - op) / op * 100) if op > 0 else 0
+                    last   = float(t["lastPrice"])
+                    change = float(t.get("price24hPcnt", 0)) * 100
                     result[coin] = {
                         "price":    f"${last:,.2f}" if coin != "BTC" else f"${last:,.0f}",
                         "change":   f"{change:+.2f}%",
@@ -2059,7 +2065,7 @@ with app.app_context():
             CREATE TABLE IF NOT EXISTS api_credentials (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id    INTEGER NOT NULL UNIQUE,
-                exchange   TEXT    NOT NULL DEFAULT 'coinex',
+                exchange   TEXT    NOT NULL DEFAULT 'bybit',
                 api_key    TEXT    NOT NULL,
                 secret_key TEXT    NOT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
