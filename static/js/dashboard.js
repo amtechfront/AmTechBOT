@@ -1559,7 +1559,17 @@ async function saveAPICredentials() {
         } else if (res.status === 401) {
             showFeedback("2FA necessário", "❌ " + (data.error || "Código 2FA inválido ou ausente."), "var(--red)");
         } else {
-            showFeedback("Erro na API", "❌ " + (data.message || data.error || "Erro ao salvar credenciais."), "var(--red)");
+            let detalhe = null;
+            if (Array.isArray(data.errors)) {
+                detalhe = data.errors.join(" | ");
+            } else if (data.errors && typeof data.errors === "object") {
+                detalhe = Object.values(data.errors).flat().join(" | ");
+            }
+            showFeedback(
+                "Erro na API",
+                "❌ " + (data.message || data.error || detalhe || "Erro ao salvar credenciais."),
+                "var(--red)"
+            );
         }
     } catch(e) { 
         // Erro de rede ou servidor
@@ -1569,7 +1579,7 @@ async function saveAPICredentials() {
 
 async function testConnection() {
     // Substituímos o alert() que travava a tela por uma notificação no modal
-    showFeedback("Status", "Testando conexão com a CoinEx...", "var(--purple)");
+    showFeedback("Status", "Testando conexão com a Bybit...", "var(--purple)");
 
     try {
         const res = await fetch(`${API}/api/test-connection`);
@@ -1599,7 +1609,7 @@ async function loadApiCredentials() {
         const exchEl = document.getElementById('cfg_exchange');
         if (data.has_api_key    && keyEl)  keyEl.placeholder  = '•••••••••••••• (chave salva)';
         if (data.has_secret_key && secEl)  secEl.placeholder  = '•••••••••••••• (chave salva)';
-        if (exchEl) exchEl.value = data.exchange || 'coinex';
+        if (exchEl) exchEl.value = data.exchange || 'bybit';
 
         // Mostra o campo de código 2FA apenas se o usuário já tem 2FA ativo
         // — backend só exige o token nesse caso (mesma regra do login).

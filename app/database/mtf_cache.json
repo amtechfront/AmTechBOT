@@ -1,19 +1,31 @@
 {
   "symbol": "ETHUSDT",
-  "ts": 1788310294,
-  "h1_ema50": 2437.691918378324,
-  "h1_ema200": 2435.881435419017,
-  "h1_rsi": 40.050185744267104,
-  "h1_slope": -6.581910803264236,
+  "ts": 1789763078,
+  "h1_ema50": 2500.464386721831,
+  "h1_ema200": 2492.4652207072945,
+  "h1_rsi": 89.87941058138321,
+  "h1_slope": 26.3226534901155,
   "h1_ok": true,
-  "m15_ema20": 2412.6017890133926,
-  "m15_ema50": 2421.914014587258,
-  "m15_slope": -1.276631755382823,
+  "m15_ema20": 2609.1560651304762,
+  "m15_ema50": 2568.3264955971044,
+  "m15_slope": 9.605049067880827,
   "m15_ok": true,
   "cmd_mode": "PUMP",
-  "cmd_conf": 63.0,
+  "cmd_conf": 66.6,
   "cmd_scores": {
-    "PUMP": 70.0,
-    "REVERSAL": 50.0
+    "PUMP": 66.6,
+    "REVERSAL": 15.0
+  },
+  "ai_state": {
+    "symbol": "ETHUSDT",
+    "mode": "PUMP",
+    "ts": 1789762810.3066049,
+    "thinking": true,
+    "verdict": null,
+    "confidence": null,
+    "risk_multiplier": null,
+    "reason": "",
+    "provider": "",
+    "responded": false
   }
 }

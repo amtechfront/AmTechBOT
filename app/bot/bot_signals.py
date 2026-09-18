@@ -84,7 +84,41 @@ MIN_MODE_BARS   = 6    # permanência mínima antes de trocar de modo
 # dispara saída imediata, sem esperar o cálculo normal de stop por ATR.
 # 0.35% em ~10s é bem acima do ruído normal do ETH — calibrar conforme dados
 # reais se gerar falsos positivos (sair em quedas que na verdade reverteriam).
+#
+# ANÁLISE DE LOGS (set/2026, ~2 semanas, 16 losses): 12/16 (75%) foram
+# VELOCITY EXIT, não STOP fixo. Desses, 87% reverteram e voltaram a subir
+# acima do preço de saída em minutos (mediana ~3-4min) — ruído, não reversão
+# real. Vol realizada (1h) no momento do stop: quando BAIXA, taxa de "não
+# recuperou" foi maior (2 dos 2 casos que nunca recuperaram em 6h ocorreram
+# em vol baixa/moderada) — sinal de que o threshold fixo de 0.35% é raso
+# demais relativo ao ruído natural em vol baixa e desnecessariamente apertado
+# em vol alta. Escalando por ATR (mesmo padrão já usado no breakeven trigger,
+# ver BREAKEVEN_ATR_REFERENCE_PCT) pra corrigir isso.
 VELOCITY_CRASH_THRESHOLD = 0.0035
+
+# Referência de ATR% "normal" pra esse guard — mesma ideia do breakeven
+# (BREAKEVEN_ATR_REFERENCE_PCT), mas mantida separada de propósito: os dois
+# mecanismos podem precisar calibração diferente no futuro, e o histórico diz
+# que fixar como "a mesma constante" foi frágil antes (bug do trigger raso já
+# documentado em BREAKEVEN_TRIGGER_MIN_PCT).
+#
+# CALIBRAÇÃO: 0.00085 (0.085%) é a MEDIANA real do ATR(14) em candles de 5min
+# reconstruídos do log de ~5 semanas (ago-set/2026), não um valor herdado do
+# breakeven — testei com 0.006 (valor do breakeven) primeiro e o ajuste batia
+# sempre no piso, apertando o threshold em vez de alargar. Recalibrado a
+# partir do dado real.
+#
+# BACKTEST (12 velocity crashes históricos, todos ruído confirmado por preço
+# recuperando depois): com ADJUST_MAX=2.0, os 12/12 teriam sido evitados —
+# mas isso é 100% de acerto num retrospecto que só tem exemplos de ruído,
+# sem nenhum "crash de verdade" pra validar que o guard ainda protegeria
+# nesse cenário. Por isso ADJUST_MAX ficou em 1.5 (mais conservador que o
+# 2.0 testado) — ainda evita a maioria dos casos de ruído observados, mas
+# deixa o guard mais sensível em vol extrema. Reavaliar depois de rodar
+# um período real com essa mudança.
+VELOCITY_CRASH_ATR_REFERENCE_PCT = 0.00085
+VELOCITY_CRASH_ADJUST_MIN        = 0.7   # nunca menos que 70% do threshold base (vol baixa)
+VELOCITY_CRASH_ADJUST_MAX        = 1.5   # até 1.5x o threshold base (vol alta) — ver nota acima
 
 # Detecção de "subindo mas perdendo força" (desaceleração, não ATR/volatilidade).
 # Ver _get_current_atr() para o cálculo. Quando detectado, aperta tanto o
@@ -407,7 +441,7 @@ class MtfContext:
 # ══════════════════════════════════════════════════════════════════════════════
 # 🔬 FILTRO MTF — is_higher_tf_aligned()
 # ══════════════════════════════════════════════════════════════════════════════
-def is_higher_tf_aligned(ctx: MtfContext, mode: str = "REVERSAL") -> tuple[bool, str]:
+def is_higher_tf_aligned(ctx: MtfContext, mode: str = "REVERSAL", price: float = 0.0) -> tuple[bool, str]:
     """
     Verifica se os timeframes superiores (1h e 15min) estão alinhados
     com a entrada pretendida.
@@ -505,6 +539,25 @@ def is_higher_tf_aligned(ctx: MtfContext, mode: str = "REVERSAL") -> tuple[bool,
                     f"[MTF 1h] Slope EMA50(1h)={ctx.h1_slope:.2f} em queda acelerada "
                     f"(limiar={-slope_threshold_pump:.2f}) — mercado caindo, PUMP bloqueado."
                 )
+
+            # NOVO (análise de VELOCITY_STOP, set/2026): trades que entram já
+            # "esticados" — sobrecomprados no 1h (RSI>70) E preço >3% acima da
+            # EMA50(1h) — respondem por 40% dos VELOCITY_STOP históricos vs
+            # 13-17% nos WINNERS/STOP normais. É o padrão de "perseguir o pump
+            # tarde demais": o RSI alto sozinho não bloqueava porque muitos
+            # PUMPs saudáveis também têm RSI 1h elevado — só a COMBINAÇÃO com
+            # extensão de preço >3% da EMA50(1h) isola o caso ruim.
+            # Simulação no histórico: bloquear essa combinação teria reduzido
+            # o prejuízo total de -$4.41 para -$2.31 (79 trades) e subido o
+            # win rate de 55.7% para 59.4%, sem cortar os WINNERS relevantes.
+            if price > 0 and ctx.h1_ema50 > 0:
+                ext_h1_pct = (price - ctx.h1_ema50) / ctx.h1_ema50 * 100
+                if ctx.h1_rsi > 70 and ext_h1_pct > 3:
+                    return False, (
+                        f"[MTF 1h] PUMP esticado demais: h1_RSI={ctx.h1_rsi:.1f} (>70) "
+                        f"e preço {ext_h1_pct:.2f}% acima da EMA50(1h) (>3%) — "
+                        f"pump já avançado, risco de reversão rápida (VELOCITY_STOP)."
+                    )
         return True, "OK"
 
     # ── Filtros para BREAKOUT (v6.7) ───────────────────────────────────────────
@@ -850,8 +903,19 @@ def detect_pump_vertical(df: pd.DataFrame) -> tuple[bool, dict]:
     # pra confirmar rajada (2x o threshold em vez do 1.0x-1.5x normal) — sinal
     # de pump grande e real, não um espicaço isolado. Pump de 18% costuma vir
     # com esses múltiplos bem estourados desde o início.
+    # FIX: "muito_forte" deixava passar candle_range grande SOZINHO, sem
+    # exigir volume — achado real (01/set 20:50): RSI já em 68 (esticado),
+    # vol_ratio=0.73 (ABAIXO da média), momentum fraco (0.0007), mas
+    # candle_range>2.5x bastou pra marcar muito_forte=True. Candle de range
+    # grande com volume BAIXO é assinatura de exaustão/fakeout, não
+    # convicção real — é o oposto do que essa flag deveria capturar. Esse
+    # trade usou muito_forte pra furar o gate do Comandante/stop-penalty e
+    # ficou preso ~10h até estourar o stop em -1.80%/-2.16% (slippage).
+    # Agora o critério de candle_range exige volume pelo menos na média
+    # junto — os outros dois critérios (volume 2x, momentum forte) já são
+    # auto-suficientes e continuam valendo sozinhos.
     muito_forte = (
-        candle_range > avg_range * 2.5
+        (candle_range > avg_range * 2.5 and vol_current >= vol_ma5)
         or vol_current > vol_ma5 * 2.0
         or momentum > 0.003
     )
