@@ -47,6 +47,7 @@
 
 # ── 1. STDLIB ──────────────────────────────────────────────────────────────────
 import argparse
+from decimal import Decimal, ROUND_DOWN
 import threading
 import logging
 import logging.handlers
@@ -112,7 +113,7 @@ from app.bot.bot_signals import (
 # Confirmação por IA — auxiliar, não-bloqueante, desligada por padrão
 # (AI_CONFIRM_ENABLED=0). Ver bot_ai_confirm.py pro porquê do desenho.
 from app.bot.bot_ai_confirm import get_ai_confirmation_async, AI_CONFIRM_TIMEOUT_S, AI_CONFIRM_ENABLED, AI_FAILSAFE_RISK_MULTIPLIER
-from app.api.bybit_api import fetch_candles, get_balance, place_market_order, cancel_all_orders, get_position, get_symbol_info, get_symbol_price, fetch_market_intelligence
+from app.api.bybit_api import fetch_candles, get_balance, place_market_order, cancel_all_orders, get_position, get_symbol_info, get_symbol_price, fetch_market_intelligence, get_order_fill, get_recent_buy_avg_price
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 🧠 COMANDANTE v2 — Scores de confiança + histerese + pesos por performance
@@ -252,13 +253,11 @@ BREAKEVEN_FEE_BUFFER    = 0.008    # era 0.006 — cobre taxa roundtrip (0.4%) +
 # BREAKEVEN_TRIGGER_MIN_PCT (abaixo) agora é sempre >= este valor, pra nunca
 # armar o breakeven com o stop já acima do preço atual (ver nota ali).
 
-# Taxa taker da CoinEx (confirmada pelo usuário: 0.20% por lado, sem desconto
-# CET/VIP). Aplicada nos dois lados do trade (compra + venda) no cálculo de
-# PnL reportado — antes disso, pnl_pct/pnl_usd eram calculados brutos, sem
-# desconto nenhum de taxa, inflando o resultado mostrado no dashboard/histórico
-# (mais visível nos trades pequenos de BREAKEVEN, onde a taxa consome uma
-# fatia proporcionalmente maior do lucro).
-FEE_RATE_PER_SIDE = 0.002
+# Taxa taker do spot da Bybit: 0.10% por lado no nível padrão (sem VIP/desconto).
+# Aplicada nos dois lados do trade (compra + venda) no cálculo de PnL reportado.
+# Confira o seu nível na Bybit (Taxas da conta) e ajuste aqui se for diferente.
+# (Antes estava 0.002 = taxa da CoinEx, que inflava o custo nos relatórios.)
+FEE_RATE_PER_SIDE = 0.001
 
 def _calc_pnl_net(buy_price: float, exit_price: float, qty: float) -> tuple[float, float]:
     """
@@ -596,11 +595,18 @@ def get_step_size(symbol: str) -> float:
 
 
 def round_qty(qty: float, step: float) -> float:
+    """
+    Arredonda `qty` PARA BAIXO no múltiplo de `step`, sem erro de float.
+
+    BUG CORRIGIDO: a versão anterior deduzia as casas decimais de str(step).
+    Para step=0.00001, str() devolve '1e-05' (sem ponto), as casas viravam 0 e
+    round(0.00854, 0) = 0.0 — a venda abortava com "qty=0 após step" e o
+    bot nunca conseguia sair da posição. Decimal não tem esse problema.
+    """
     if step <= 0:
         return qty
-    rounded = (qty // step) * step
-    dec = len(str(step).rstrip("0").split(".")[-1]) if "." in str(step) else 0
-    return round(rounded, dec)
+    d_step = Decimal(str(step))
+    return float((Decimal(str(qty)) / d_step).to_integral_value(rounding=ROUND_DOWN) * d_step)
 
 
 def get_real_position_qty(symbol: str) -> float:
@@ -652,14 +658,27 @@ def place_sell_with_retry(symbol: str, qty_intended: float, fast: bool = False) 
 
     sell = round_qty(min(qty_intended, real), step)
     if sell <= 0:
-        logger.error(f"❌ {symbol}: qty=0 após step")
-        return False, 0.0
+        logger.error(
+            f"❌ {symbol}: qty=0 após step [v6.8-roundfix] "
+            f"(intended={qty_intended!r}, real={real!r}, step={step!r}, fast={fast})"
+        )
+        # Nunca ficar preso numa posição por causa do step: tenta com 6 casas
+        # (precisão máxima que place_market_order envia). Se a Bybit recusar,
+        # o retCode/retMsg real aparece no log e o retry normal segue.
+        sell = round_qty(min(qty_intended, real), 1e-6)
+        if sell <= 0:
+            return False, 0.0
+        logger.warning(f"⚠️ {symbol}: usando qty de fallback {sell} (step ignorado)")
 
     for attempt in range(1, ORDER_RETRY_ATTEMPTS + 1):
         try:
             resp = place_market_order(API_KEY, API_SECRET, symbol, sell, "sell")
-            if resp and resp.get("code") == 0:
-                return True, float(resp["data"].get("avg_price") or resp["data"].get("last_fill_price") or 0)
+            sell_id = (resp or {}).get("result", {}).get("orderId") if resp else None
+            if resp and resp.get("retCode") == 0 and sell_id:
+                # Ordem aceita: retorna já, sem retry (evita vender duas vezes).
+                fill = get_order_fill(API_KEY, API_SECRET, symbol, sell_id)
+                ep = (fill or {}).get("avg_price") or get_symbol_price(symbol) or 0.0
+                return True, float(ep)
             logger.warning(f"⚠️ Venda {symbol} tentativa {attempt}: {resp}")
         except Exception as e:
             logger.warning(f"⚠️ Venda {symbol} tentativa {attempt}: {e}")
@@ -734,13 +753,26 @@ def _execute_buy(symbol: str, notional: float, price: float,
     
     resp = place_market_order(API_KEY, API_SECRET, symbol, notional, "buy")
 
-    if resp and resp.get("code") == 0:
-        qty = float(resp["data"].get("filled_amount") or resp["data"].get("amount") or 0)
-        bp  = float(resp["data"].get("avg_price") or resp["data"].get("last_fill_price") or price)
-
-        if qty <= 0:
-            logger.error(f"❌ Compra {symbol} qty=0 — resp={resp}")
-            return
+    order_id = (resp or {}).get("result", {}).get("orderId") if resp else None
+    if resp and resp.get("retCode") == 0 and order_id:
+        # Bybit v5: a resposta só traz o orderId — preço/qtd reais vêm da consulta.
+        fill = get_order_fill(API_KEY, API_SECRET, symbol, order_id)
+        if fill and fill["qty_net"] > 0:
+            qty = fill["qty_net"]
+            bp  = fill["avg_price"] or price
+        else:
+            # A compra JÁ FOI EXECUTADA na exchange. Nunca abortar aqui: sem
+            # registrar a posição o bot perde stop/trailing. Usa saldo real
+            # (ou estimativa) e deixa o sync_position corrigir depois.
+            qty = get_real_position_qty(symbol)
+            if qty <= 0:
+                qty = notional / price * 0.999
+            bp = price
+            logger.critical(
+                f"🚨 Compra {symbol} aceita (orderId={order_id}) mas preenchimento "
+                f"não confirmado — registrando posição com qty={qty:.6f} @ ${bp:.2f} "
+                f"(estimado). CONFIRA na corretora."
+            )
 
         trade_ref = f"{symbol}-{int(time.time())}"
 
@@ -824,6 +856,63 @@ def sync_position_with_exchange(symbol: str, positions: dict) -> bool:
         delete_position(CTX.user_id, symbol)
         return False
     return True
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 🧲 ADOÇÃO DE POSIÇÃO ÓRFÃ (ativo na carteira, sem posição registrada no bot)
+# ══════════════════════════════════════════════════════════════════════════════
+ADOPT_MIN_USD = 5.0   # abaixo disso é "poeira" (sobras de taxa/arredondamento)
+
+
+def _adopt_orphan_positions(positions: dict) -> None:
+    """
+    Chamado no boot. Se há ativo base na carteira acima de ADOPT_MIN_USD e o
+    bot não tem posição registrada pra ele, registra uma (com stop/trailing
+    normais) em vez de deixar o saldo sem gestão. Preço de entrada: média das
+    compras recentes na Bybit; se indisponível, usa o preço atual.
+    """
+    for symbol in SYMBOLS:
+        if symbol in positions:
+            continue
+        try:
+            qty = get_real_position_qty(symbol)
+            price = get_current_price(symbol)
+            if qty <= 0 or not price or qty * price < ADOPT_MIN_USD:
+                continue
+
+            entry = get_recent_buy_avg_price(API_KEY, API_SECRET, symbol, qty)
+            src = "histórico de compras"
+            if not entry:
+                entry, src = price, "preço atual (histórico indisponível)"
+
+            trade_ref = f"{symbol}-ADOPT-{int(time.time())}"
+            positions[symbol] = {
+                "buy_price": entry,
+                "quantity": qty,
+                "max_price": max(entry, price),
+                "mode": "ADOPTED",
+                "trailing_active": False,
+                "tp_partial_done": False,
+                "trade_ref": trade_ref,
+                "breakeven_active": False,
+                "dynamic_stop": _calc_dynamic_stop(entry, 0.0),
+            }
+            _save_single_position(symbol, positions[symbol])
+            logger.warning(
+                f"🧲 POSIÇÃO ÓRFÃ ADOTADA {symbol}: {qty:.6f} | entrada ${entry:.2f} "
+                f"({src}) | atual ${price:.2f} | stop ${positions[symbol]['dynamic_stop']:.2f} "
+                f"| trade_ref={trade_ref}"
+            )
+            try:
+                log_trade_db(
+                    user_id=CTX.user_id, trade_ref=trade_ref, symbol=symbol,
+                    side="BUY", price=entry, quantity=qty, total=qty * entry,
+                    reason="ADOPTED", indicators={}, indicators_valid=False,
+                )
+            except Exception as e:
+                logger.warning(f"⚠️ Adoção {symbol}: falha ao registrar trade no banco: {e}")
+        except Exception as e:
+            logger.error(f"❌ Adoção de posição órfã {symbol}: {e}")
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 🔄 LOOP PRINCIPAL
@@ -911,6 +1000,7 @@ def run_bot() -> None:
     init_db()
     load_live_config()
     positions = load_positions()
+    _adopt_orphan_positions(positions)
 
     logger.info("🤖 Bot v6.7 REATIVADO — PUMP_TICK + PUMP + REVERSAL ATIVOS")
     logger.info(f"👤 Usuário : {CTX.username} (id={CTX.user_id})")

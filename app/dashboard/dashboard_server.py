@@ -1755,10 +1755,16 @@ def api_state():
         "Analisando..."
     )
 
+    ATR_TRAIL_MULTIPLIER = 2.2  # espelha ATR_STOP_MULTIPLIER de bot_v6.py — manter alinhado
     positions_enriched = {}
     for sym, pos in data["positions"].items():
         bp  = pos.get("buy_price", 0)
         qty = pos.get("quantity",  0)
+        _dyn_stop = pos.get("dynamic_stop") or bp * 0.987
+        _trail_px = _dyn_stop
+        if pos.get("trailing_active") and atr:
+            _atr_trail = (pos.get("max_price") or bp) - atr * ATR_TRAIL_MULTIPLIER
+            _trail_px = max(_atr_trail, _dyn_stop)
         positions_enriched[sym] = {
             **pos,
             "current_price": price,
@@ -1773,8 +1779,15 @@ def api_state():
             # Agora os dois refletem a mesma fonte de verdade (dynamic_stop),
             # já que bot_v6.py mantém um único stop evolutivo, não dois
             # valores separados de stop-inicial vs trailing.
-            "stop_price":  round(pos.get("dynamic_stop", bp * 0.987), 4),
-            "trail_price": round(pos.get("dynamic_stop", bp * 0.987), 4),
+            "stop_price":  round(_dyn_stop, 4),
+            # Nível REAL de saída por trailing: o bot_v6.py vende quando o preço
+            # cai abaixo de (max_price - ATR×ATR_STOP_MULTIPLIER), ou do stop
+            # evolutivo (dynamic_stop) se este for maior. Esse trail de ATR não
+            # é gravado na posição, então é recalculado aqui a partir do ATR(14)
+            # do gráfico. É uma estimativa: o bot usa as últimas 20 velas, então
+            # pode divergir por centavos do valor que aparece no bot.log.
+            "trail_price": round(_trail_px, 4),
+            "trail_is_estimate": bool(pos.get("trailing_active") and atr),
         }
 
     market_ticker = {}

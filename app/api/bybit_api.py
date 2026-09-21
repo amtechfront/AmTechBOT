@@ -194,6 +194,108 @@ def place_market_order(
 
 
 # ══════════════════════════════════════════════════════════════
+# EXECUÇÃO REAL DE UMA ORDEM
+#
+# place_order na Bybit v5 só devolve {retCode, result:{orderId}}.
+# Preço médio e quantidade preenchida têm que ser consultados depois.
+# ══════════════════════════════════════════════════════════════
+
+def get_order_fill(api_key: str, api_secret: str, market: str, order_id: str,
+                   attempts: int = 5, delay: float = 0.4) -> dict | None:
+    """
+    Consulta a execução de uma ordem já aceita pela Bybit.
+
+    Retorna None se não conseguiu confirmar o preenchimento; caso contrário:
+        qty_gross : quantidade executada do ativo base
+        qty_net   : qty_gross menos a taxa cobrada no ativo base (compra spot
+                    desconta a taxa do ETH recebido) — é o que dá pra vender
+        avg_price : preço médio de execução
+        value     : valor executado em USDT
+        status    : orderStatus da Bybit
+    """
+    import time
+    market = market.upper()
+    base = market.replace("USDT", "").replace("BUSD", "")
+    sess = _session(api_key, api_secret)
+
+    order = None
+    for _ in range(attempts):
+        try:
+            for fn in (sess.get_open_orders, sess.get_order_history):
+                r = fn(category="spot", symbol=market, orderId=order_id)
+                lst = r.get("result", {}).get("list", []) if r.get("retCode") == 0 else []
+                if lst:
+                    o = lst[0]
+                    if (o.get("orderStatus") in ("Filled", "PartiallyFilledCanceled")
+                            and float(o.get("cumExecQty") or 0) > 0):
+                        order = o
+                        break
+            if order:
+                break
+        except Exception as e:
+            logger.warning(f"get_order_fill {market} {order_id}: {e}")
+        time.sleep(delay)
+
+    if not order:
+        logger.error(f"get_order_fill {market} {order_id}: preenchimento não confirmado")
+        return None
+
+    gross = float(order.get("cumExecQty") or 0)
+    value = float(order.get("cumExecValue") or 0)
+    avg = float(order.get("avgPrice") or 0) or (value / gross if gross else 0.0)
+
+    fee_base = 0.0
+    try:
+        r = sess.get_executions(category="spot", symbol=market, orderId=order_id)
+        if r.get("retCode") == 0:
+            for e in r.get("result", {}).get("list", []):
+                if (e.get("feeCurrency") or "").upper() == base:
+                    fee_base += abs(float(e.get("execFee") or 0))
+    except Exception as e:
+        logger.warning(f"get_order_fill {market} {order_id}: taxas indisponíveis ({e})")
+
+    return {
+        "qty_gross": gross,
+        "qty_net":   max(gross - fee_base, 0.0),
+        "avg_price": avg,
+        "value":     value,
+        "status":    order.get("orderStatus"),
+    }
+
+
+def get_recent_buy_avg_price(api_key: str, api_secret: str, market: str,
+                             qty: float) -> float | None:
+    """
+    Preço médio das compras spot mais recentes que "explicam" `qty` do ativo
+    base (usado para adotar uma posição que o bot perdeu). Olha o histórico
+    de execuções (Bybit devolve os últimos 7 dias por padrão). None se não
+    achar nenhuma compra.
+    """
+    try:
+        r = _session(api_key, api_secret).get_executions(
+            category="spot", symbol=market.upper(), limit=100,
+        )
+        if r.get("retCode") != 0:
+            logger.warning(f"get_recent_buy_avg_price {market}: {r}")
+            return None
+        buys = [e for e in r.get("result", {}).get("list", []) if e.get("side") == "Buy"]
+        buys.sort(key=lambda e: int(e.get("execTime") or 0), reverse=True)  # mais recente 1º
+        acc_qty = acc_val = 0.0
+        for e in buys:
+            q, p = float(e.get("execQty") or 0), float(e.get("execPrice") or 0)
+            if q <= 0 or p <= 0:
+                continue
+            acc_qty += q
+            acc_val += q * p
+            if acc_qty >= qty:
+                break
+        return acc_val / acc_qty if acc_qty > 0 else None
+    except Exception as e:
+        logger.warning(f"get_recent_buy_avg_price {market}: {e}")
+        return None
+
+
+# ══════════════════════════════════════════════════════════════
 # CANCELAR ORDENS
 # ══════════════════════════════════════════════════════════════
 
