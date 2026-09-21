@@ -1,204 +1,88 @@
-# AmTechBOT ETH — Changelog v6.8
+# Changelog — AmTechBot (Bybit)
 
-Correções feitas a partir da análise dos logs reais de produção
-(`bot_darkpsy.log`, 21-27/ago). Todas mantêm o comportamento existente
-onde não há um bug comprovado — nada foi "melhorado" por suposição.
+Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
----
+## [6.8] — 2026-09-20
 
-## 1. Entrada comprando o topo do pump (`bot_signals.py`, `bot_v6.py`)
+Correções pós-migração da CoinEx para a Bybit (spot, conta Unified Trading).
+Primeiro ciclo completo (compra → registro → trailing → venda) validado em conta real.
 
-**Sintoma:** print do dashboard mostrando entrada em `PUMP_TICK` a
-$2505.37, exatamente no topo do candle vertical, revertendo logo em
-seguida.
+### Corrigido
 
-**Causa:** o único filtro de "não perseguir movimento esticado"
-(`VERTICAL_MAX_EXT_H1_EMA50`) mede distância até a EMA50 do gráfico de
-**1 hora** — lenta demais pra reagir a um esticamento formado em poucos
-minutos.
+#### 1. Compra executada, mas posição não registrada (crítico)
+- **Arquivo:** `bot_v6.py` — `_execute_buy`
+- **Sintoma:** a ordem era aceita pela Bybit, mas o log registrava `❌ Compra ETHUSDT` e o dashboard
+  mostrava "Sem posição aberta". Sem posição registrada, o bot não aplicava stop, trailing nem breakeven.
+- **Causa:** a resposta era lida no formato da CoinEx (`resp.get("code") == 0`,
+  `resp["data"]["filled_amount"]`). A Bybit v5 responde `{"retCode": 0, "result": {"orderId": ...}}`
+  e não devolve preço médio nem quantidade preenchida.
+- **Correção:** valida `retCode == 0` + `orderId`, consulta a execução real com `get_order_fill()` e só
+  então grava a posição, usando a quantidade líquida (a taxa do spot é descontada do ETH recebido).
+  Se a consulta falhar, a posição é registrada mesmo assim (saldo real ou estimativa) com log `CRITICAL`,
+  porque a ordem já foi executada.
 
-**Fix:** nova função `is_overextended_from_tick_low()` em
-`bot_signals.py`, que mede a extensão do preço contra a mínima recente
-do próprio gráfico de tick (15s). Chamada nos dois caminhos de entrada
-(`PUMP_TICK` e `PUMP_TICK_VERTICAL`) em `bot_v6.py`.
+#### 2. Venda com o mesmo bug de formato de resposta (crítico)
+- **Arquivo:** `bot_v6.py` — `place_sell_with_retry`
+- **Sintoma:** mesmo padrão da compra. A venda executaria na Bybit, o bot acharia que falhou,
+  repetiria a ordem (até 3 tentativas) e manteria a posição "aberta" na memória.
+- **Correção:** valida `retCode == 0` + `orderId` e retorna na hora, sem retry. O preço de saída vem do
+  preenchimento real; se a consulta falhar, usa o preço do ticker.
 
-**Exceção adicionada a pedido:** o gate NÃO bloqueia quando o sinal veio
-via GRIND (`detect_pump_vertical` retornando `via_grind=True`, movimento
-sustentado por vários candles) ou quando a força já é `muito_forte`
-(aceleração/volume/momentum bem acima do mínimo — ex: pump de 18%).
-Só trava a rajada isolada e já esgotada.
+#### 3. `qty=0 após step` impedia qualquer venda (crítico)
+- **Arquivo:** `bot_v6.py` — `round_qty`
+- **Sintoma:** `❌ ETHUSDT: qty=0 após step` a cada ciclo; o bot não conseguia sair da posição.
+- **Causa:** as casas decimais eram deduzidas de `str(step)`. Para `step = 0.00001`, o Python escreve
+  `'1e-05'` (sem ponto), as casas viravam 0 e `round(0.00854, 0)` resultava em `0.0`.
+- **Correção:** arredondamento para baixo com `Decimal`, sem depender da representação em texto do float.
+- **Proteção adicional:** se o step ainda resultar em zero, o bot loga os valores
+  (`intended`, `real`, `step`, `fast`) e tenta a venda com 6 casas decimais, em vez de desistir. Se a
+  Bybit recusar, o `retCode`/`retMsg` real aparece no log.
 
----
+#### 4. Dashboard mostrava o nível de trail errado
+- **Arquivo:** `dashboard_server.py`
+- **Sintoma:** o card da posição mostrava `Stop` e `Trail` com o mesmo valor (o stop evolutivo), enquanto o
+  bot vendia pelo trail de ATR, mais alto.
+- **Causa:** o trail de ATR (`max_price - ATR × 2.2`) não é gravado na posição.
+- **Correção:** `trail_price` passa a ser o maior entre o trail de ATR e o `dynamic_stop` quando o trailing
+  está ativo. Novo campo `trail_is_estimate`. É uma estimativa: o dashboard usa ATR(14) do gráfico e o bot
+  usa as últimas 20 velas, então pode divergir por centavos do `ATR-Trail@` do `bot.log`.
 
-## 2. Atraso na confirmação de IA travando a ordem (`bot_v6.py`)
+### Adicionado
 
-**Sintoma:** sinal de `PUMP_TICK` detectado a $2490.91, ordem só saiu
-15s depois a $2505.37 — o preço correu ~0.6% enquanto o bot esperava
-`ai_future.get(timeout=AI_CONFIRM_TIMEOUT_S)`.
+- **`get_order_fill()`** (`bybit_api.py`): consulta a execução de uma ordem por `orderId` (realtime →
+  histórico) e devolve `qty_gross`, `qty_net` (descontada a taxa em ativo base), `avg_price`, `value`, `status`.
+- **`get_recent_buy_avg_price()`** (`bybit_api.py`): preço médio das compras recentes que explicam uma
+  quantidade em carteira (histórico de execuções da Bybit).
+- **Adoção de posição órfã** (`bot_v6.py` — `_adopt_orphan_positions`, chamada no boot): se há ativo na
+  carteira acima de `ADOPT_MIN_USD` (US$ 5) sem posição registrada, o bot registra a posição com stop e
+  trailing normais, usando a média das compras recentes como preço de entrada (ou o preço atual se o
+  histórico não estiver disponível). Log: `🧲 POSIÇÃO ÓRFÃ ADOTADA`.
 
-**Fix (parcial, depois substituído — ver item 4):** a compra passou a
-executar imediatamente com o multiplicador de risco conservador padrão
-(`AI_FAILSAFE_RISK_MULTIPLIER`), e a IA só atualizava
-dashboard/estado depois, via callback em background.
+### Alterado
 
----
+- **`FEE_RATE_PER_SIDE`:** `0.002` (taxa da CoinEx) → `0.001` (taker spot padrão da Bybit, confirmado no
+  histórico de ordens). Afeta apenas o PnL reportado.
+- **Camada de IA confirmadora:** desativada (`AI_CONFIRM_ENABLED=0`) por timeouts recorrentes nas chaves
+  gratuitas. As entradas por tick continuam usando `saldo × risco × AI_FAILSAFE_RISK_MULTIPLIER (0.6)`.
 
-## 3. `'_Future' object has no attribute 'add_done_callback'` (`bot_v6.py`)
+### Observações
 
-**Causa:** o objeto retornado por `get_ai_confirmation_async()` é uma
-implementação própria (`_Future` do `bot_ai_confirm.py`), não
-`concurrent.futures.Future` — não tem `add_done_callback`.
+- Sobra um resíduo mínimo de ETH após cada venda (< US$ 0,01): a quantidade é arredondada para baixo no
+  passo do par e a taxa da compra é descontada do ETH. Está abaixo do limite de adoção e é ignorado.
+- `BREAKEVEN_FEE_BUFFER = 0.008` foi calibrado com a taxa antiga da CoinEx e não foi alterado (decisão de
+  estratégia, não de cálculo).
+- `ATR_TRAIL_MULTIPLIER = 2.2` no dashboard espelha `ATR_STOP_MULTIPLIER` do `bot_v6.py`. Manter alinhados.
 
-**Fix:** trocado por `threading.Thread(...)` chamando `.get()` em
-background. (Depois removido de vez — ver item 4.)
+### Pendente
 
----
+- Saídas por **stop-loss** ainda não foram exercitadas na Bybit em conta real (apenas saída por trailing).
+- Rótulos "STOP -1.5% / TRAIL +1.5%" e linhas do gráfico no front-end não foram revisados.
+- Mensagem de erro em `engine_context.py` ainda cita "chaves CoinEx" (apenas texto).
 
-## 4. IA removida dos caminhos de TICK (`bot_v6.py`)
-
-**Motivo:** em produção a IA quase sempre estourava timeout (15s) ou
-503 nos 3 provedores — não confirmava nada a tempo de fazer diferença,
-e virou puro overhead (thread + chamada HTTP) sem efeito real na
-decisão, já que a entrada não depende mais dela (item 2).
-
-**Fix:** removida a chamada de IA de `PUMP_TICK` e
-`PUMP_TICK_VERTICAL`. Entra direto com `AI_FAILSAFE_RISK_MULTIPLIER`.
-A IA continua ativa **só** no caminho de candle de 5min
-(`BREAKOUT`/`REVERSAL`), onde há mais tempo de sobra pra ela responder.
-
----
-
-## 5. Breakeven — bug real de `BREAKEVEN→LOSS` (`bot_v6.py`)
-
-**Sintoma:** vários trades saindo com o rótulo "BREAKEVEN" mas PnL
-líquido negativo (ex: 29/jul 21:20, trigger 0.30%, loss 5s depois).
-
-**Causa raiz:** `BREAKEVEN_TRIGGER_MIN_PCT` (0.3%) podia ficar **abaixo**
-de `BREAKEVEN_FEE_BUFFER` (0.6% então). Quando isso acontecia, o
-breakeven armava com o stop **acima** do preço atual — nascia furado e
-vendia no prejuízo no tick seguinte.
-
-**Fix:**
-- `BREAKEVEN_FEE_BUFFER`: 0.6% → 0.8% (cobre taxa roundtrip + slippage
-  observado no log).
-- `BREAKEVEN_TRIGGER_MIN_PCT`: 0.3% → 1.0% (agora sempre ≥ o buffer,
-  eliminando a possibilidade estrutural do bug).
-- Slider do dashboard (`security.py`, `CONFIG_RULES`) alinhado: piso
-  também subiu de 0.3% para 1.0%, pra não deixar o usuário configurar
-  um valor que o bot ia ignorar por baixo do capô.
-
-## 5b. Ratchet do breakeven travando lucro cedo demais
-
-- `BREAKEVEN_RATCHET_ARM_BUFFER_PCT`: 0.15% → 0.08% — deixa o ratchet
-  começar a proteger lucro mais cedo em vez de esperar o preço rodar
-  mais antes de ativar.
-- Removido o "duplo aperto" do `momentum_fraco`: antes ele reduzia o
-  trigger de entrada **e** encolhia a distância do ratchet ao mesmo
-  tempo. Agora só deixa o trigger mais sensível; a distância do ratchet
-  já ativo não encolhe mais junto (pausa passageira ≠ reversão).
-
----
-
-## 6. `VELOCITY_STOP` com perdas inconsistentes (-0.06% a -1.48%) (`bot_v6.py`)
-
-**Causa:** `place_sell_with_retry()` sempre fazia
-`safe_cancel_orders()` + `time.sleep(0.5)` antes de vender — inclusive
-no velocity crash, onde cada décimo de segundo de atraso conta porque
-o preço ainda está caindo rápido.
-
-**Fix:** novo parâmetro `fast=True` em `place_sell_with_retry()`, que
-pula o cancelamento+sleep. Usado só no caminho de `VELOCITY_STOP`; os
-demais (breakeven, trail, TP parcial) continuam com o cancelamento
-normal.
-
----
-
-## 7. Debug de REVERSAL mostrando critérios errados (`bot_v6.py`)
-
-**Sintoma:** log mostrava `score=3/4` mas o detalhamento logo abaixo
-mostrava só 1 de 5 condições com ✅ — parecia bug de cálculo do score.
-
-**Causa real:** o bloco de debug recalculava condições estáticas
-(`RSI<=42`, `EMA20<EMA50`, `VOL>=0.5x`, `MACD>0`, `BB_low`) que **não
-correspondem** aos critérios reais de `score_reversal()` em
-`bot_signals.py` — que pontua cruzamentos/padrões (RSI virando pra
-cima, engolfo de alta, pavio de martelo, cruzamento de MACD, toque na
-banda inferior, spike de preço+volume). O score em si sempre esteve
-certo; o log de diagnóstico é que mentia sobre o motivo.
-
-**Fix:** debug reescrito pra calcular e mostrar exatamente os mesmos
-critérios de `score_reversal()`, com o peso de cada um.
-
----
-
-## 8. Crash `AttributeError: 'NoneType' object has no attribute 'strip'` (`bot_ai_confirm.py`)
-
-**Causa:** quando o provedor retorna `content: null` (resposta vazia,
-recusada, ou filtrada), `resp.json()["choices"][0]["message"]["content"].strip()`
-quebrava com erro genérico, mascarado pelo `except Exception` — o log
-não dizia o que realmente aconteceu.
-
-**Fix:** checagem explícita de `content is None` e de `choices` vazio,
-com log específico e o mesmo cooldown de sobrecarga
-(`KEY_COOLDOWN_OVERLOAD_S`), em vez de estourar exceção genérica.
-
----
-
-## 9. Chaves de IA esgotando com frequência (`bot_ai_confirm.py`)
-
-**Causa:** `"Worker local total request limit reached (16/16)"` é
-limite de **concorrência compartilhada no servidor do provedor**
-(comum em tiers gratuitos) — não resolve rotacionando mais chaves,
-porque o limite é do lado deles.
-
-**Fix:**
-- `KEY_COOLDOWN_OVERLOAD_S`: 300s → 900s — 5 minutos não era tempo
-  suficiente pro slot liberar (log mostrava o mesmo provedor esgotando
-  de novo pouco depois); 15min reduz quantas vezes o bot volta a bater
-  num endpoint que já sabe que está cheio.
-- `max_attempts_per_provider`: 2 → 1 — numa sobrecarga de concorrência,
-  a segunda tentativa na mesma chave raramente ajuda (o slot continua
-  cheio) e só queima `AI_CONFIRM_TIMEOUT_S` de novo à toa. Cai mais
-  rápido pro próximo provedor.
-
-**Limitação:** isso reduz o barulho e o desperdício de tempo, mas não
-elimina o esgotamento em si — é um limite de infraestrutura do lado do
-provedor. Se acontecer com frequência muito alta, a solução real é
-usar uma chave paga/dedicada em vez do tier gratuito/community.
-
----
-
-## 10. Refatoração de duplicação (`bot_v6.py`)
-
-Sem mudança de comportamento — só organização. Extraídos:
-- `_notify_sell_safe()` — bloco de notificação Telegram que se repetia
-  4x idêntico.
-- `_close_full_position()` — fecha posição com cooldown/penalty (usado
-  por VELOCITY CRASH e STOP/BREAKEVEN normal).
-- `_close_trail_position()` — fecha via TRAIL_ATR, mantido separado de
-  propósito porque esse caminho não aplica cooldown nem reclassifica
-  por loss no código original.
-
-~140 linhas de duplicação removidas.
-
----
-
-## Arquivos alterados
+### Arquivos alterados
 
 | Arquivo | Mudanças |
 |---|---|
-| `bot_signals.py` | `is_overextended_from_tick_low()` (novo), `detect_pump_vertical()` retorna `(ok, info)` com `via_grind`/`muito_forte` |
-| `bot_v6.py` | gates de entrada, remoção da IA no TICK, fix breakeven/ratchet, `fast=True` no velocity stop, debug de REVERSAL corrigido, refatoração de duplicação |
-| `bot_ai_confirm.py` | fix do `content: null`, cooldown de overload 300s→900s, `max_attempts_per_provider` 2→1 |
-| `security.py` | piso do slider `breakeven_trigger_pct` 0.3%→1.0% (alinhado ao `bot_v6.py`) |
-
-## Não alterado (fora do escopo desta sessão)
-
-- `db_manager.py`, `dashboard_server.py`, `config.py` — revisados, sem
-  bugs identificados relacionados aos sintomas reportados.
-- O `while True` principal do `run_bot()` ainda é um loop grande (scan
-  de entrada + gestão de posição juntos). Quebrar em funções
-  (`scan_pump_entries()`, `manage_open_position()`) é o próximo passo
-  natural de organização, mas foi deixado de fora por mexer em muito
-  estado compartilhado (`positions`, `cooldown_until`, `mtf_tick`) — o
-  risco de bug sutil é maior que o ganho de organização nesta rodada.
+| `bot_v6.py` | compra, venda, `round_qty`, taxa, adoção de posição órfã |
+| `bybit_api.py` | `get_order_fill`, `get_recent_buy_avg_price` |
+| `dashboard_server.py` | `trail_price` e `trail_is_estimate` |
