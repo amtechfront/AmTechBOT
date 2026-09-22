@@ -440,10 +440,16 @@ def fetch_market_intelligence(market: str = "ETHUSDT") -> dict:
 
             rsi_val = _rsi(closes, 14)
 
+            # O último candle da lista ainda está em formação (começa em ~0 e
+            # cresce até fechar), então comparar ele com a média zerava o
+            # medidor no início de cada candle de 5min. Usa o último candle
+            # FECHADO contra a média dos 20 fechados anteriores.
             volumes = [float(c[5]) for c in candles]
-            vol_avg20 = sum(volumes[-20:]) / min(20, len(volumes))
+            closed = volumes[:-1]
+            base = closed[-21:-1]
+            vol_avg20 = sum(base) / len(base) if base else 0.0
             if vol_avg20 > 0:
-                volume_ratio = round(volumes[-1] / vol_avg20, 2)
+                volume_ratio = round(closed[-1] / vol_avg20, 2)
     except Exception as e:
         logger.error(f"fetch_market_intelligence({market}) trend/momentum: {e}")
 
