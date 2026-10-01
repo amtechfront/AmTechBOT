@@ -84,10 +84,7 @@
       <div class="card draggable-card card--terminal">
         <div class="card-title drag-handle">
           <span style="display:flex;align-items:center;gap:6px;">
-            <span class="card-header-dot" style="background:#ff5f56;"></span>
-            <span class="card-header-dot" style="background:#ffbd2e;"></span>
-            <span class="card-header-dot" style="background:#27c93f;"></span>
-            ▸ INDICADORES TÉCNICOS
+            INDICADORES TÉCNICOS
           </span>
           <span class="drag-icon">⠿</span>
         </div>
@@ -154,17 +151,14 @@
       <div id="wrBar" style="display:none;width:0%"></div>
 
       <div class="card draggable-card card--terminal">
-        <div class="card-title drag-handle"><span style="display:flex;align-items:center;gap:6px;"><span class="card-header-dot" style="background:#ff5f56;"></span><span class="card-header-dot" style="background:#ffbd2e;"></span><span class="card-header-dot" style="background:#27c93f;"></span>▸ POSIÇÃO ABERTA</span><span class="drag-icon" style="margin-left:4px;">⠿</span><span id="posCount" class="glow-cyan" style="background:rgba(0,245,255,.08);border:1px solid rgba(0,245,255,.2);padding:1px 7px;border-radius:2px;font-size:9px;">0</span></div>
+        <div class="card-title drag-handle"><span style="display:flex;align-items:center;gap:6px;">▸ POSIÇÃO ABERTA</span><span class="drag-icon" style="margin-left:4px;">⠿</span><span id="posCount" class="glow-cyan" style="background:rgba(0,245,255,.08);border:1px solid rgba(0,245,255,.2);padding:1px 7px;border-radius:2px;font-size:9px;">0</span></div>
         <div class="card-body p-0"><div id="posContainer" style="padding:10px;"><div class="pos-empty">[ SEM POSIÇÃO ABERTA ]</div></div></div>
       </div>
 
       <div class="card draggable-card card--terminal" id="signalCard">
         <div class="card-title drag-handle">
           <span style="display:flex;align-items:center;gap:6px;">
-            <span class="card-header-dot" style="background:#ff5f56;"></span>
-            <span class="card-header-dot" style="background:#ffbd2e;"></span>
-            <span class="card-header-dot" style="background:#27c93f;"></span>
-            ▸ COMANDANTE
+            COMANDANTE
           </span>
           <span style="display:flex;align-items:center;gap:8px;margin-left:auto;">
             <span id="signalBadge" class="signal-badge signal-wait" style="font-size:8px;">AGUARDANDO</span>
@@ -231,6 +225,7 @@
             <div class="strength-bar-bg" style="height:5px;border-radius:3px;"><div class="strength-bar-fill" id="signalStrengthBar" style="width:0%"></div></div>
           </div>
           <div id="scoreReasons" class="mt-2" style="width:100%;"></div>
+          <div id="cmdDiag" class="cmd-diag"></div>
 
           <!-- IA confirmadora — mesmo card do Comandante, reaproveitando as
                classes .signal-badge/.filter-dot/.pos-progress-fill que o
@@ -265,9 +260,6 @@
     <div style="min-width:0;height:100%;" id="botStatsCard">
       <div class="cmd-terminal h-100">
         <div class="cmd-terminal-header">
-          <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
-          <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
-          <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
           <span class="cmd-terminal-title">ESTATÍSTICAS</span>
         </div>
         <div class="card-body" style="padding:10px 14px;display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;align-content:center;">
@@ -295,12 +287,10 @@
     <div style="min-width:0;height:20vh;">
       <div class="cmd-terminal h-100">
         <div class="cmd-terminal-header">
-          <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
-          <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
-          <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
           <span class="cmd-terminal-title">INTELIGÊNCIA DE MERCADO</span>
         </div>
-        <div class="intel-bar">
+        <div class="intel-bar" id="intelBar">
+        <div class="mkt-tubes d-flex justify-content-between w-100" id="mktTubes"></div>
         <!-- BUY PRESSURE -->
         <div class="intel-item">
           <div class="intel-label">BUY PRESSURE</div>
@@ -429,9 +419,6 @@
     <div style="min-width:0;height: 20vh;">
       <div class="cmd-terminal h-100 d-flex flex-column" style="overflow:hidden;">
         <div class="cmd-terminal-header flex-shrink-0">
-          <div class="cmd-terminal-dot" style="background:var(--red);"></div>
-          <div class="cmd-terminal-dot" style="background:var(--yellow);"></div>
-          <div class="cmd-terminal-dot" style="background:var(--green);"></div>
           <span class="cmd-terminal-title">BOT-V6-ETH ▸ bot.log</span>
         </div>
         <div id="terminalBody" class="cmd-terminal-body flex-grow-1" style="overflow-y:auto;height: 20vh;">
@@ -494,9 +481,6 @@
   <div class="config-wrap">
     <div class="cmd-terminal" style="width:100%;max-width:520px;">
       <div class="cmd-terminal-header">
-        <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
-        <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
-        <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
         <span class="cmd-terminal-title">CONFIGURAÇÕES DO BOT</span>
         <span id="cfgSaved" style="font-size:9px;color:var(--green);display:none;margin-left:auto;">✓ SALVO</span>
       </div>
@@ -546,9 +530,6 @@
   <div class="api-layout">
     <div class="cmd-terminal" style="max-width:500px;width:100%;">
       <div class="cmd-terminal-header">
-        <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
-        <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
-        <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
         <span class="cmd-terminal-title">API SETTINGS — BYBIT</span>
       </div>
       <div style="padding:20px 24px;">
@@ -598,9 +579,6 @@
 
       <!-- Header — bolinhas + botões de alternar dentro do card -->
       <div class="cmd-terminal-header" style="gap:10px;">
-        <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
-        <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
-        <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
         <button class="support-subtab-btn active" data-subtab="new" type="button" style="margin-left:6px;">
           <i class="bi bi-send"></i> ENVIAR TICKET
         </button>
@@ -729,9 +707,6 @@
 <div id="appAlertModal" style="display:none;position:fixed;inset:0;z-index:2200;background:rgba(0,0,0,.75);backdrop-filter:blur(4px);align-items:center;justify-content:center;">
   <div class="cmd-terminal" style="max-width:380px;width:90%;">
     <div class="cmd-terminal-header">
-      <span class="cmd-terminal-dot" style="background:#ff5f56;"></span>
-      <span class="cmd-terminal-dot" style="background:#ffbd2e;"></span>
-      <span class="cmd-terminal-dot" style="background:#27c93f;"></span>
       <span class="cmd-terminal-title" id="appAlertTitle">AVISO</span>
     </div>
     <div style="padding:20px 24px;">
