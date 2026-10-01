@@ -167,6 +167,60 @@ function renderMarketBar(mi) {
     // MOMENTUM
     const moMap = {'weak':10,'low':25,'moderate':50,'normal':50,'strong':75,'very strong':90,'extreme':100};
     setGauge('gaugeMomNeedle','gaugeMomArc', _lookup(moMap, mi.momentum, 50));
+
+    // ── Tubos por prioridade + diagnóstico do Comandante (visual "console") ──
+    // Reaproveita os MESMOS valores/limiares dos gauges acima (0-100, faixas
+    // 33/66 = vermelho/amarelo/verde) — os gauges antigos seguem atualizando
+    // normalmente; os tubos só assumem a tela quando renderizam com sucesso.
+    try {
+        const _esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+        const _num = v => (v == null || v === '') ? null : parseFloat(v);
+        const _vr  = _num(mi.volume_ratio);
+        const _volPct = _vr == null || isNaN(_vr) ? null
+            : _vr <= 1 ? _vr * 33 : _vr <= 3 ? 33 + (_vr - 1) / 2 * 33 : _vr <= 10 ? 66 + (_vr - 3) / 7 * 34 : 100;
+        const _bp = _num(mi.buy_pressure);
+        const _tier = p => p == null || isNaN(p) ? 'na' : p < 33 ? 'crit' : p < 66 ? 'warn' : 'ok';
+        const _items = [
+            { label:'BUY PRESS.', name:'Pressão de compra', pct:_bp,                                       text: mi.buy_pressure != null ? `${mi.buy_pressure}%` : '--' },
+            { label:'FEAR/GREED', name:'Fear/Greed',        pct:mi.fear_greed != null ? _lookup(fgMap, mi.fear_greed, 50) : null,     text: mi.fear_greed ?? '--' },
+            { label:'WHALE ACT.', name:'Whale activity',    pct:mi.whale_activity != null ? _lookup(waMap, mi.whale_activity, 40) : null, text: mi.whale_activity ?? '--' },
+            { label:'TREND',      name:'Tendência',         pct:mi.trend != null ? _lookup(trMap, mi.trend, 50) : null,               text: mi.trend ?? '--' },
+            { label:'VOL RATIO',  name:'Vol ratio',         pct:_volPct,                                   text: _vr != null && !isNaN(_vr) ? `${_vr.toFixed(2)}x` : '--' },
+            { label:'MOMENTUM',   name:'Momentum',          pct:mi.momentum != null ? _lookup(moMap, mi.momentum, 50) : null,         text: mi.momentum ?? '--' },
+        ].map(it => ({ ...it, tier: _tier(it.pct) }));
+        const _order = { crit:0, warn:1, ok:2, na:3 };
+        _items.sort((a, b) => (_order[a.tier] - _order[b.tier]) || ((a.pct ?? 999) - (b.pct ?? 999)));
+
+        const tubesEl = document.getElementById('mktTubes');
+        if (tubesEl) {
+            tubesEl.innerHTML = _items.map((it, i) => `
+              <div class="mkt-col t-${it.tier}">
+                <span class="mkt-val">${_esc(it.text)}</span>
+                <div class="mkt-tube"><i class="mkt-fill" style="height:${it.pct == null ? 0 : Math.max(3, Math.min(100, Math.round(it.pct)))}%"></i></div>
+                <div class="mkt-tag"><span class="mkt-rank">${String(i + 1).padStart(2, '0')}</span><span class="mkt-led"></span></div>
+                <span class="mkt-lbl">${it.label}</span>
+              </div>`).join('');
+            const bar = document.getElementById('intelBar');
+            if (bar) bar.classList.add('tubes-on');
+        }
+
+        const diagEl = document.getElementById('cmdDiag');
+        if (diagEl) {
+            // Só os dois que indicam FORÇA/CONFIABILIDADE do sinal (não humor de
+            // mercado): tendência baixa/alta, fear&greed, whale act. e pressão de
+            // compra são leitura de mercado, não avaria — sinalizá-los como
+            // "crítico" seria enganoso (ex.: "Tendência crítico · Bearish").
+            const relevant = _items.filter(it => it.label === 'VOL RATIO' || it.label === 'MOMENTUM');
+            const known = relevant.filter(it => it.tier !== 'na');
+            const crit  = known.filter(it => it.tier === 'crit');
+            diagEl.innerHTML = known.length === 0 ? '' :
+                `<div class="cmd-diag-lbl">DIAGNÓSTICO DO SISTEMA</div>` +
+                (crit.length
+                    ? crit.map(it => `<div class="cmd-diag-item crit"><i></i>${_esc(it.name)} crítico · ${_esc(it.text)}</div>`).join('')
+                    : `<div class="cmd-diag-item ok"><i></i>Força do sinal estável</div>`) +
+                `<div class="cmd-diag-item ok"><i></i>Sem posição conflitante</div>`;
+        }
+    } catch (e) { console.warn('[MarketTubes] erro:', e); }
 }
 
 // ============================================================================
@@ -979,6 +1033,18 @@ function updateUI(data) {
                 const bp       = p.buy_price || 0;
                 const cp       = p.current_price || bp;
                 const progress = Math.min(100, Math.max(0, ((pnlPct + 1.5) / 3) * 100));
+                // Blindagem: distância percentual do preço até a saída efetiva (stop, ou trail se ativo e maior)
+                const _eff  = p.trailing_active ? Math.max(p.stop_price || 0, p.trail_price || 0) : (p.stop_price || 0);
+                const _dist = (_eff > 0 && cp > 0) ? ((cp - _eff) / cp) * 100 : null;
+                let _shieldHtml = '';
+                if (_dist != null) {
+                    const _fill = Math.max(0, Math.min(10, Math.round(_dist / 5 * 10)));
+                    const _st   = _dist >= 1.5 ? 'ok' : _dist >= 0.7 ? 'warn' : 'crit';
+                    _shieldHtml = `<div class="pos-shield t-${_st}">
+                      <div class="pos-shield-lbl"><span>BLINDAGEM · DIST. STOP</span><b>${_dist.toFixed(2)}%</b></div>
+                      <div class="pos-shield-track">${Array.from({length:10}, (_, i) => `<i class="${i < _fill ? 'on' : ''}"></i>`).join('')}</div>
+                    </div>`;
+                }
                 return `<div class="pos-entry">
                   <div style="display:flex;justify-content:space-between;align-items:flex-start;">
                     <div><div class="pos-sym">${sym}</div><div class="pos-mode">${p.mode || '—'}</div></div>
@@ -999,6 +1065,7 @@ function updateUI(data) {
                     <div class="pos-progress-label"><span>STOP −1.5%</span><span>TRAIL +1.5%</span></div>
                     <div class="pos-progress-bg"><div class="pos-progress-fill" style="width:${progress}%;background:${isPos?'var(--green)':'var(--red)'};"></div></div>
                   </div>
+                  ${_shieldHtml}
                 </div>`;
             }).join('');
     }

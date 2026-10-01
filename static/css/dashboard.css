@@ -1,3 +1,7 @@
+/* ══ COCKPIT-V4 — se você está vendo este comentário no código-fonte da
+   página (Ctrl+U ou aba Network > dashboard.css), o arquivo novo chegou
+   certo no navegador. Se os cards continuarem com canto redondo mesmo
+   assim, o problema é outro (não é cache). ══ */
 /* =============================================================================
    dashboard.css — AmtechBot v6 ETH
    Extraído do dashboard.html e unificado com o CSS legado
@@ -346,35 +350,36 @@
 
     /* ══ 7. CARDS ══════════════════════════════════════════════ */
     .card{
-      background:linear-gradient(160deg,rgba(var(--card-grad1-rgb),.97) 0%,rgba(var(--card-grad2-rgb),.99) 100%);
-      border:1px solid rgba(var(--cyan-glow-rgb),.18);
+      /* Visual "console": cantos cortados (clip-path) + cantoneiras ciano
+         que abraçam os dois vincos (superior-esquerdo e inferior-direito).
+         As cantoneiras ficam DENTRO da área visível (não mais em -1px, fora
+         da caixa) porque clip-path recorta qualquer coisa fora do polígono,
+         inclusive pseudo-elementos — por isso viraram camadas de background
+         em vez do antigo .card::after com borda. */
+      clip-path: polygon(0 16px, 16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%);
+      background:
+        linear-gradient(90deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) top 3px left 18px / 16px 2.5px no-repeat,
+        linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) top 18px left 3px / 2.5px 16px no-repeat,
+        linear-gradient(90deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) bottom 3px right 18px / 16px 2.5px no-repeat,
+        linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) bottom 18px right 3px / 2.5px 16px no-repeat,
+        linear-gradient(160deg,rgba(var(--card-grad1-rgb),.97) 0%,rgba(var(--card-grad2-rgb),.99) 100%);
+      border:1px solid rgba(var(--cyan-glow-rgb),.22);
       border-radius:6px;position:relative;
       backdrop-filter:blur(12px);
-      box-shadow:
-        0 4px 32px rgba(0,0,0,.6),
-        0 1px 0 rgba(var(--cyan-glow-rgb),.06) inset,
-        0 -1px 0 rgba(0,0,0,.5) inset;
+      box-shadow: 0 4px 32px rgba(0,0,0,.6);
       transition:border-color .2s, box-shadow .2s;
     }
     .card:hover{
       border-color:rgba(var(--cyan-glow-rgb),.45);
       box-shadow:
-        0 0 24px rgba(0,212,255,.15),
-        inset 0 0 12px rgba(0,212,255,.04),
         0 6px 32px rgba(0,0,0,.6);
     }
 
     /* Linha de acento no topo do card */
     .card::before{
-      content:'';position:absolute;top:0;left:12px;right:12px;height:1px;
-      background:linear-gradient(90deg,transparent,rgba(var(--cyan-glow-rgb),.4),transparent);
+      content:'';position:absolute;top:0;left:18px;right:18px;height:1px;
+      background:linear-gradient(90deg,transparent,rgba(255,255,255,.18),transparent);
       border-radius:0 0 4px 4px;pointer-events:none;
-    }
-    /* Canto inferior direito decorativo */
-    .card::after{
-      content:'';position:absolute;bottom:-1px;right:-1px;width:10px;height:10px;
-      border-bottom:2px solid rgba(var(--cyan-glow-rgb),.5);border-right:2px solid rgba(var(--cyan-glow-rgb),.5);
-      border-radius:0 0 6px 0;pointer-events:none;
     }
 
     .card-title{
@@ -600,6 +605,7 @@
     /* ══ 18. CHART ═════════════════════════════════════════════ */
   #tvChart { width: 100%; height: 100%; min-height: 300px; }
   .chart-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .chart-wrap{ clip-path:none; }
 
     /* ══ 19. TOAST ═════════════════════════════════════════════ */
     #toast-area{position:fixed;bottom:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:8px}
@@ -616,13 +622,6 @@
     #posContainer .pos-entry:hover{border-color:var(--cyan-dim)}
 
     /* ══ FAIXA COMANDANTE + TERMINAL ═══════════════════════════════════ */
-    @keyframes rgbBorder {
-      0%   { border-color: rgba(var(--cyan-glow-rgb),.9);   box-shadow: 0 0 20px rgba(var(--cyan-glow-rgb),.3),   inset 0 0 10px rgba(var(--cyan-glow-rgb),.05); }
-      25%  { border-color: rgba(var(--purple-rgb),.9);  box-shadow: 0 0 20px rgba(var(--purple-rgb),.3),  inset 0 0 10px rgba(var(--purple-rgb),.05); }
-      50%  { border-color: rgba(var(--green-rgb),.9);   box-shadow: 0 0 20px rgba(var(--green-rgb),.3),   inset 0 0 10px rgba(var(--green-rgb),.05); }
-      75%  { border-color: rgba(var(--yellow-rgb),.9);  box-shadow: 0 0 20px rgba(var(--yellow-rgb),.3),  inset 0 0 10px rgba(var(--yellow-rgb),.05); }
-      100% { border-color: rgba(var(--cyan-glow-rgb),.9);   box-shadow: 0 0 20px rgba(var(--cyan-glow-rgb),.3),   inset 0 0 10px rgba(var(--cyan-glow-rgb),.05); }
-    }
     /* Arcos do átomo (Comandante) — RGB girando continuamente, independente
        do score. Duas keyframes sincronizadas (mesmos stops/timing): uma só
        para stroke (elipses, que são fill:none) e outra só para fill
@@ -663,10 +662,9 @@
     }
     /* metade esquerda — Comandante */
     .cmd-strip {
-      border: 2.5px solid rgba(var(--cyan-glow-rgb),.9);
+      border: 1.5px solid rgba(255,255,255,.14);
       border-radius: 4px;
       background: rgba(6,11,22,.95);
-      animation: rgbBorder 6s linear infinite;
       padding: 3px;
       height: 100%;
     }
@@ -737,11 +735,9 @@
     .cmd-block-ind  { background: rgba(0,0,0,.12); }
     /* metade direita — terminal */
     .cmd-terminal {
-      border: 2.5px solid rgba(var(--cyan-glow-rgb),.9);
+      border: 1.5px solid rgba(255,255,255,.14);
       border-radius: 4px;
       background: rgba(0,4,8,.97);
-      animation: rgbBorder 6s linear infinite;
-      animation-delay: -3s;
       overflow: hidden;
       display: flex;
       flex-direction: column;
@@ -855,8 +851,7 @@
     .intel-bar {
       width: 100%; height: 20vh;
       background: rgba(8,13,26,.92);
-      border: 2px solid rgba(var(--cyan-glow-rgb),.28);
-      animation: rgbBorder 6s linear infinite;
+      border: 1.5px solid rgba(255,255,255,.14);
       border-radius: 3px;
       display: flex;
       align-items: center;
@@ -867,8 +862,8 @@
       position: relative;
       box-shadow: 0 4px 24px rgba(0,0,0,.55);
     }
-    .intel-bar::before { content:'';position:absolute;top:-2px;left:-2px;width:14px;height:14px;border-top:2px solid rgba(var(--cyan-glow-rgb),.7);border-left:2px solid rgba(var(--cyan-glow-rgb),.7);pointer-events:none }
-    .intel-bar::after  { content:'';position:absolute;bottom:-2px;right:-2px;width:14px;height:14px;border-bottom:2px solid rgba(var(--cyan-glow-rgb),.7);border-right:2px solid rgba(var(--cyan-glow-rgb),.7);pointer-events:none }
+    .intel-bar::before { content:'';position:absolute;top:-2px;left:-2px;width:14px;height:14px;border-top:2px solid rgba(255,255,255,.4);border-left:2px solid rgba(255,255,255,.4);pointer-events:none }
+    .intel-bar::after  { content:'';position:absolute;bottom:-2px;right:-2px;width:14px;height:14px;border-bottom:2px solid rgba(255,255,255,.4);border-right:2px solid rgba(255,255,255,.4);pointer-events:none }
     .intel-item  { display:flex;flex-direction:column;align-items:center;gap:1px;flex:1;min-width:0; }
     .intel-label { font-size:8px;letter-spacing:1.5px;color:var(--text2);text-transform:uppercase;white-space:nowrap; }
     .intel-val   { font-size:11px;font-weight:700;color:var(--cyan);text-shadow:0 0 6px var(--cyan);letter-spacing:.5px; }
@@ -1011,8 +1006,7 @@
     /* ── Comandante mobile ── */
     .mb-cmd-strip {
       border:2px solid rgba(var(--cyan-glow-rgb),.8); border-radius:4px;
-      background:rgba(6,11,22,.97); animation:rgbBorder 6s linear infinite;
-      padding:12px;
+      background:rgba(6,11,22,.97);      padding:12px;
     }
     .mb-cmd-mode { font-family:var(--font-mono); font-size:32px; font-weight:900; letter-spacing:4px; text-align:center; color:var(--cyan); margin:8px 0; }
     .mb-cmd-desc { font-family:var(--font-mono); font-size:10px; color:var(--text3); text-align:center; letter-spacing:.5px; margin-bottom:10px; }
@@ -1026,8 +1020,7 @@
     /* ── Terminal mobile ── */
     .mb-terminal {
       border:2px solid rgba(var(--cyan-glow-rgb),.8); border-radius:4px;
-      background:rgba(0,4,8,.97); animation:rgbBorder 6s linear infinite;
-      animation-delay:-3s; display:flex; flex-direction:column;
+      background:rgba(0,4,8,.97); display:flex; flex-direction:column;
       height:calc(100vh - 200px);
     }
     .mb-term-header {
@@ -1109,10 +1102,16 @@
 
 /* Cards padronizados com o visual do cmd-terminal (bolinhas + borda RGB) */
 .card.card--terminal {
-  border: 2.5px solid rgba(var(--cyan-glow-rgb),.9);
-  animation: rgbBorder 6s linear infinite;
-  animation-delay: -3s;
-  background: rgba(0,4,8,.97);
+  border: 1.5px solid rgba(255,255,255,.14);
+  /* Mesmas camadas de cantoneira da regra .card base, por cima do fundo
+     escuro próprio do terminal — sem isso, este background sobrescrevia
+     e apagava a cantoneira nos cards que usam este visual (Posição, Comandante). */
+  background:
+    linear-gradient(90deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) top 3px left 18px / 16px 2.5px no-repeat,
+    linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) top 18px left 3px / 2.5px 16px no-repeat,
+    linear-gradient(90deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) bottom 3px right 18px / 16px 2.5px no-repeat,
+    linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) bottom 18px right 3px / 2.5px 16px no-repeat,
+    rgba(0,4,8,.97);
 }
 .card--terminal .card-title {
   background: rgba(var(--cyan-glow-rgb),.06);
@@ -1250,3 +1249,154 @@
    do dashboard usa em terminais/prompt */
 .ai-thinking-dots::after{content:'●●●';animation:termCursor 1s steps(1) infinite;letter-spacing:2px;}
 
+/* ═══════════════════════════════════════════════════════════════════════════
+   COCKPIT-V5 — bloco final (vence por ordem de cascata). Porta o visual do
+   mockup "Console de Nave" usando os ids/classes que já existem + utilitárias
+   do Bootstrap 5. Cores: só as do projeto (--cyan / --green / --yellow / --red).
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 1) Terminais da linha de baixo (.cmd-terminal) ganham o mesmo chrome dos .card:
+      canto cortado + cantoneiras ciano por dentro do corte + sem pontinhos de mac */
+.cmd-terminal{
+  clip-path: polygon(0 16px, 16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%);
+  background:
+    linear-gradient(90deg,  rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) top 3px left 18px / 16px 2.5px no-repeat,
+    linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) top 18px left 3px / 2.5px 16px no-repeat,
+    linear-gradient(90deg,  rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) bottom 3px right 18px / 16px 2.5px no-repeat,
+    linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.35), rgba(var(--cyan-glow-rgb),.35)) bottom 18px right 3px / 2.5px 16px no-repeat,
+    rgba(0,4,8,.97);
+}
+.cmd-terminal-dot, .card-header-dot{ display:none !important; }
+.cmd-terminal-header{ padding-left:20px; }
+
+.cmd-terminal-title{ color:var(--text2); }
+
+/* 3) Inteligência de Mercado — tubos por prioridade (LED de severidade + ranking).
+      Só assumem a tela quando o JS renderiza (.tubes-on); os gauges SVG antigos
+      continuam no DOM e seguem sendo atualizados por baixo. */
+.intel-bar.tubes-on .intel-item,
+.intel-bar.tubes-on .intel-divider{ display:none; }
+.intel-bar.tubes-on{ align-items:stretch; padding:10px 16px 8px; }
+.mkt-tubes{ gap:8px; }
+.mkt-col{
+  display:flex; flex-direction:column; align-items:center; gap:5px;
+  flex:1; min-width:0; align-self:stretch;
+}
+.mkt-val{
+  font-family:var(--font-mono); font-size:10px; font-weight:700; letter-spacing:.3px;
+  white-space:nowrap; color:var(--text2);
+}
+.mkt-tube{
+  flex:1; min-height:22px; width:15px; position:relative; overflow:hidden;
+  background:rgba(255,255,255,.03);
+  border:1px solid rgba(var(--cyan-glow-rgb),.16);
+  clip-path:polygon(3px 0,100% 0,100% 100%,0 100%,0 3px);
+}
+.mkt-fill{
+  position:absolute; left:0; bottom:0; width:100%; display:block;
+  transition:height .8s cubic-bezier(.34,1.56,.64,1);
+}
+.mkt-tag{
+  display:flex; align-items:center; gap:5px; padding:1px 6px;
+  border:1px solid rgba(var(--cyan-glow-rgb),.14);
+  font-family:var(--font-mono); font-size:8px; color:var(--text3);
+}
+.mkt-led{ width:6px; height:6px; border-radius:50%; background:var(--text3); }
+.mkt-lbl{
+  font-family:var(--font-mono); font-size:7px; letter-spacing:.9px;
+  text-transform:uppercase; color:var(--text3); white-space:nowrap;
+}
+.mkt-col.t-crit .mkt-fill{ background:var(--red); }
+.mkt-col.t-crit .mkt-val { color:var(--red); }
+.mkt-col.t-crit .mkt-led { background:var(--red); box-shadow:0 0 6px var(--red); animation:mktBlink 1.6s step-end infinite; }
+.mkt-col.t-warn .mkt-fill{ background:var(--yellow); }
+.mkt-col.t-warn .mkt-val { color:var(--yellow); }
+.mkt-col.t-warn .mkt-led { background:var(--yellow); box-shadow:0 0 5px var(--yellow); }
+.mkt-col.t-ok   .mkt-fill{ background:var(--green); }
+.mkt-col.t-ok   .mkt-val { color:var(--green); }
+.mkt-col.t-ok   .mkt-led { background:var(--green); box-shadow:0 0 5px var(--green); }
+@keyframes mktBlink{ 50%{ opacity:.25; } }
+@media (prefers-reduced-motion:reduce){
+  .mkt-col.t-crit .mkt-led, .cmd-diag-item.crit i, .pos-shield.t-crit .pos-shield-track i.on{ animation:none !important; }
+}
+@media (max-width:1024px){ .mkt-tube{ min-height:60px; } }
+
+/* 4) Medidor de "blindagem" (distância até o stop) no card de posição */
+.pos-shield{ margin-top:10px; padding-top:8px; border-top:1px solid rgba(var(--cyan-glow-rgb),.08); }
+.pos-shield-lbl{
+  display:flex; justify-content:space-between; align-items:center;
+  font-family:var(--font-mono); font-size:8px; letter-spacing:1.2px;
+  color:var(--text3); text-transform:uppercase; margin-bottom:5px;
+}
+.pos-shield-lbl b{ font-weight:700; font-size:9px; }
+.pos-shield-track{ display:flex; gap:2px; height:7px; }
+.pos-shield-track i{
+  flex:1; background:rgba(255,255,255,.06);
+  clip-path:polygon(2px 0,100% 0,calc(100% - 2px) 100%,0 100%);
+}
+.pos-shield.t-ok   b{ color:var(--green);  } .pos-shield.t-ok   .pos-shield-track i.on{ background:var(--green);  box-shadow:0 0 4px var(--green); }
+.pos-shield.t-warn b{ color:var(--yellow); } .pos-shield.t-warn .pos-shield-track i.on{ background:var(--yellow); box-shadow:0 0 4px var(--yellow); }
+.pos-shield.t-crit b{ color:var(--red);    } .pos-shield.t-crit .pos-shield-track i.on{ background:var(--red);    box-shadow:0 0 4px var(--red); animation:mktBlink 1.2s step-end infinite; }
+
+/* 5) Diagnóstico do sistema dentro do Comandante */
+.cmd-diag{ width:100%; margin-top:10px; }
+.cmd-diag:empty{ display:none; }
+.cmd-diag-lbl{
+  font-family:var(--font-mono); font-size:8px; letter-spacing:2px; color:var(--text3);
+  text-transform:uppercase; margin-bottom:6px; padding-top:8px;
+  border-top:1px solid rgba(var(--cyan-glow-rgb),.08);
+}
+.cmd-diag-item{
+  display:flex; align-items:center; gap:7px;
+  font-family:var(--font-mono); font-size:9px; letter-spacing:.3px; margin-bottom:5px;
+}
+.cmd-diag-item i{ width:5px; height:5px; border-radius:50%; flex:none; }
+.cmd-diag-item.crit{ color:var(--red);    } .cmd-diag-item.crit i{ background:var(--red);    box-shadow:0 0 5px var(--red); animation:mktBlink 1.6s step-end infinite; }
+.cmd-diag-item.warn{ color:var(--yellow); } .cmd-diag-item.warn i{ background:var(--yellow); box-shadow:0 0 5px var(--yellow); }
+.cmd-diag-item.ok  { color:var(--green);  } .cmd-diag-item.ok   i{ background:var(--green);  box-shadow:0 0 5px var(--green); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   COCKPIT-V5 — fecha a linguagem visual nas outras abas (Histórico, Config,
+   API, Suporte): cantos cortados nos cards menores + botões com bevel, tudo
+   reaproveitando classes/ids já existentes (Bootstrap 5 + as próprias do
+   projeto). Sem alterar nenhum comportamento/click handler.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* hist-stat-card (WIN RATE / WINS / LOSSES / TOTAL) — mesma cantoneira dupla
+   do .card, só que menor (a caixa é bem mais baixa) */
+.hist-stat-card{
+  clip-path: polygon(0 10px, 10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
+}
+.hist-stat-card::before{ display:none; } /* substituída pelas camadas abaixo, que sobrevivem ao corte */
+.hist-stat-card{
+  background:
+    linear-gradient(90deg,  rgba(var(--cyan-glow-rgb),.3), rgba(var(--cyan-glow-rgb),.3)) top 2px left 12px / 10px 2px no-repeat,
+    linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.3), rgba(var(--cyan-glow-rgb),.3)) top 12px left 2px / 2px 10px no-repeat,
+    linear-gradient(90deg,  rgba(var(--cyan-glow-rgb),.3), rgba(var(--cyan-glow-rgb),.3)) bottom 2px right 12px / 10px 2px no-repeat,
+    linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.3), rgba(var(--cyan-glow-rgb),.3)) bottom 12px right 2px / 2px 10px no-repeat,
+    var(--card-bg);
+}
+
+/* modal de ticket — mesma ideia, cantoneira nos dois cantos + corte */
+.modal-content-cyber{
+  clip-path: polygon(0 14px, 14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%);
+  background:
+    linear-gradient(90deg,  rgba(var(--cyan-glow-rgb),.3), rgba(var(--cyan-glow-rgb),.3)) top 2px left 16px / 12px 2px no-repeat,
+    linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.3), rgba(var(--cyan-glow-rgb),.3)) top 16px left 2px / 2px 12px no-repeat,
+    linear-gradient(90deg,  rgba(var(--cyan-glow-rgb),.3), rgba(var(--cyan-glow-rgb),.3)) bottom 2px right 16px / 12px 2px no-repeat,
+    linear-gradient(180deg, rgba(var(--cyan-glow-rgb),.3), rgba(var(--cyan-glow-rgb),.3)) bottom 16px right 2px / 2px 12px no-repeat,
+    var(--bg1);
+}
+.modal-content-cyber::before, .modal-content-cyber::after{ display:none; }
+
+/* Botões do console (Histórico/Config/API/Suporte): mesmo bevel dos cards,
+   em miniatura — une a linguagem sem tocar em nenhum onclick/id. */
+.toggle-btn, .seg-btn, .api-btn, .cfg-btn, .support-subtab-btn,
+.theme-toggle-btn, #downloadHistoryCsvBtn{
+  clip-path: polygon(0 6px, 6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%);
+}
+
+/* Tabela do Histórico — cabeçalho com a mesma régua de acento ciano dos
+   títulos de card (reaproveita --cyan-glow-rgb, sem cor nova) */
+.hist-table thead{ box-shadow: inset 0 -2px 0 rgba(var(--cyan-glow-rgb),.25); }
+.hist-table th{ letter-spacing:2px; }
