@@ -60,7 +60,7 @@ def _actual_bots_running() -> int:
     mesma biblioteca já usada em admin_routes.py (_system_stats), então
     não introduz dependência nova.
 
-    Cada processo do bot é subido pelo bot_watcher.py com `--user <nome>`
+    Cada processo do bot é upado pelo bot_watcher.py com `--user <nome>`
     (ver docstring de admin_routes.bot_start) — contar linhas de cmdline
     que mencionam bot_v6.py é uma forma robusta de contar sem depender de
     o watcher expor um PID em algum lugar.
