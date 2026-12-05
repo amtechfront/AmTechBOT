@@ -376,4 +376,4 @@ Projeto educacional desenvolvido para portfólio de curso de ADS. Não é uma re
 
 ---
 
-*Autor: Menao — Estudante de ADS | github.com/amtechfront/AmTechBOT*
+*Autor: Anderson M — Estudante de ADS | github.com/amtechfront/AmTechBOT*
