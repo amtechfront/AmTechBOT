@@ -11,6 +11,8 @@ app/database/*.db-shm
 
 # Python
 __pycache__/
+venv/
+.venv/
 
 
 # Logs
